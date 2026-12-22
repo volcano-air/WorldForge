@@ -1,4 +1,4 @@
-"""WorldForge: 后母戊鼎, an independently modelled digital museum exhibit.
+"""WorldForge: 司母戊鼎, an independently modelled digital museum exhibit.
 
 The overall dimensions follow the published NMC catalogue approximately.
 The relief motifs are artistic, editable vector geometry inspired by the
@@ -27,7 +27,7 @@ OUT=PROJECT/"output"/ROOT.relative_to(PROJECT)
 OUT.mkdir(parents=True,exist_ok=True)
 RESTORED="--restored" in sys.argv
 PREVIEW="--preview" in sys.argv
-STEM="后母戊鼎-复原版" if RESTORED else "后母戊鼎-现存版"
+STEM="司母戊鼎-复原版" if RESTORED else "司母戊鼎-现存版"
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.object.delete(use_global=False)
 for m in list(bpy.data.materials):
@@ -35,10 +35,10 @@ for m in list(bpy.data.materials):
 scene=bpy.context.scene
 scene.unit_settings.system="METRIC"
 scene.unit_settings.scale_length=1
-scene["exhibit_title"]="后母戊鼎"
+scene["exhibit_title"]="司母戊鼎"
 scene["visual_variant"]="推想复原版" if RESTORED else "现存版"
 scene["source_note"]="中国国家博物馆馆藏，艺术化数字展示，非考古精密测绘模型"
-col=bpy.data.collections.new("后母戊鼎 · 数字藏品")
+col=bpy.data.collections.new("司母戊鼎 · 数字藏品")
 scene.collection.children.link(col)
 
 # Shared spatial coordinates give a consistent patina across body and relief.
@@ -72,28 +72,64 @@ def bronze_material():
             e=r.elements[0] if item==0 else r.elements[-1] if item==len(stops)-1 else r.elements.new(at)
             e.position=at;e.color=(*c,1)
         l.new(source,o.inputs[0]);return o.outputs[0]
-    big=noise(8,4,.72);medium=noise(48,3,.66);fine=noise(330,2.5,.65)
-    blend=n.new("ShaderNodeMixRGB");blend.inputs[0].default_value=.30
-    l.new(big,blend.inputs[1]);l.new(medium,blend.inputs[2])
+    # Coherent bronze alloy, oxidised patches, casting relief and micro-porosity.
+    # All lengths are in metres; no image textures, UV seams or photographic grain.
+    big=noise(11,3.6,.64)
+    mid=noise(55,4.3,.70)
+    grain=noise(185,3.2,.68)
+    micro=noise(680,2.2,.62)
+    def mix(a,b,f):
+        o=n.new("ShaderNodeMixRGB");o.inputs[0].default_value=f
+        l.new(a,o.inputs[1]);l.new(b,o.inputs[2])
+        return o.outputs[0]
+    patina=mix(mix(big,mid,.62),grain,.20)
+    vor=n.new("ShaderNodeTexVoronoi")
+    vor.distance="EUCLIDEAN";vor.inputs["Scale"].default_value=290
+    l.new(tc.outputs["Object"],vor.inputs["Vector"])
+    def scalar(source,lo,hi,a,b):
+        o=n.new("ShaderNodeMapRange");o.clamp=True
+        o.inputs["From Min"].default_value=lo;o.inputs["From Max"].default_value=hi
+        o.inputs["To Min"].default_value=a;o.inputs["To Max"].default_value=b
+        l.new(source,o.inputs["Value"])
+        return o.outputs["Result"]
+    pores=scalar(vor.outputs["Distance"],.07,.29,0,1)
+    def mul(a,b):
+        o=n.new("ShaderNodeMath");o.operation="MULTIPLY"
+        l.new(a,o.inputs[0]);l.new(b,o.inputs[1]);return o.outputs[0]
     if RESTORED:
-        color=ramp(blend.outputs[0],[(.12,(.15,.09,.045)),(.36,(.23,.145,.072)),(.55,(.36,.245,.135)),(.75,(.46,.335,.20)),(.95,(.53,.40,.255))])
-        metal=(.95,1.0);rough=(.26,.40);bump_strength=.085;distance=.0006
-        m.diffuse_color=(.30,.20,.10,1)
+        # Subtle golden-brown alloy, not a mirror-polished gold or plastic surface.
+        color=ramp(patina,[(.20,(.145,.087,.043)),(.38,(.245,.165,.085)),(.55,(.36,.255,.139)),(.73,(.44,.332,.190)),(.88,(.49,.380,.232))])
+        color=mix(color,ramp(grain,[(.15,(.20,.126,.063)),(.85,(.40,.292,.155))]),.12)
+        metallic=scalar(patina,.2,.8,.91,.98)
+        roughness=scalar(mix(mid,grain,.60),.13,.87,.29,.43)
+        m.diffuse_color=(.33,.23,.12,1)
     else:
-        color=ramp(blend.outputs[0],[(.11,(.025,.022,.015)),(.28,(.063,.042,.025)),(.39,(.10,.063,.036)),(.48,(.073,.075,.046)),(.58,(.042,.077,.045)),(.68,(.075,.105,.065)),(.87,(.17,.168,.11))])
-        metal=(.25,.68);rough=(.45,.70);bump_strength=.23;distance=.00135
-        m.diffuse_color=(.09,.13,.075,1)
+        # Ancient surface: subdued earthy cuprite / brown oxide with discontinuous
+        # green patina. Corrosion is clustered rather than broad painted blotches.
+        color=ramp(patina,[(.18,(.026,.018,.011)),(.31,(.087,.042,.022)),(.42,(.144,.084,.044)),(.49,(.132,.103,.067)),(.55,(.092,.107,.068)),(.64,(.045,.090,.057)),(.72,(.085,.135,.092)),(.88,(.174,.182,.116))])
+        pore_color=ramp(pores,[(0,(.018,.013,.009)),(.32,(.053,.038,.023)),(1,(.24,.19,.115))])
+        color=mix(color,pore_color,.08)
+        dark=n.new("ShaderNodeMixRGB");dark.blend_type="MULTIPLY"
+        dark.inputs[0].default_value=1;dark.inputs[2].default_value=(.72,.68,.66,1)
+        l.new(color,dark.inputs[1]);color=dark.outputs[0]
+        metallic=scalar(patina,.27,.73,.67,.34)
+        roughness=scalar(mix(mid,grain,.53),.15,.85,.46,.71)
+        m.diffuse_color=(.12,.102,.064,1)
     l.new(color,p.inputs["Base Color"])
-    def mapping(source,bounds,target):
-        o=n.new("ShaderNodeMapRange")
-        o.inputs["To Min"].default_value=bounds[0];o.inputs["To Max"].default_value=bounds[1]
-        l.new(source,o.inputs["Value"]);l.new(o.outputs["Result"],p.inputs[target])
-    mapping(big,metal,"Metallic");mapping(medium,rough,"Roughness")
-    low=n.new("ShaderNodeBump");low.inputs["Strength"].default_value=.07 if RESTORED else .22
-    low.inputs["Distance"].default_value=.0012 if RESTORED else .0031
-    l.new(medium,low.inputs["Height"])
-    bump=n.new("ShaderNodeBump");bump.inputs["Strength"].default_value=bump_strength;bump.inputs["Distance"].default_value=distance
-    l.new(fine,bump.inputs["Height"]);l.new(low.outputs["Normal"],bump.inputs["Normal"]);l.new(bump.outputs["Normal"],p.inputs["Normal"])
+    l.new(metallic,p.inputs["Metallic"])
+    l.new(roughness,p.inputs["Roughness"])
+    def bump_chain(src,strength,distance,previous=None):
+        b=n.new("ShaderNodeBump")
+        b.inputs["Strength"].default_value=strength
+        b.inputs["Distance"].default_value=distance
+        l.new(src,b.inputs["Height"])
+        if previous is not None:l.new(previous,b.inputs["Normal"])
+        return b.outputs["Normal"]
+    normal=bump_chain(mid,.13 if RESTORED else .32,.0009 if RESTORED else .0020)
+    normal=bump_chain(grain,.20 if RESTORED else .34,.00045 if RESTORED else .00085,normal)
+    normal=bump_chain(pores,.12 if RESTORED else .37,.00025 if RESTORED else .00070,normal)
+    normal=bump_chain(micro,.15 if RESTORED else .24,.00012 if RESTORED else .00020,normal)
+    l.new(normal,p.inputs["Normal"])
     return m
 bronze=bronze_material()
 
@@ -142,7 +178,7 @@ for j in range(len(profile)-1):
 faces.append(tuple(reversed(range(N))))
 faces.append(tuple(range((len(profile)-1)*N,len(profile)*N)))
 body=mesh_object("鼎身 · 连续内外壁",verts,faces)
-bevel(body,.0025,3)
+bevel(body,.0032 if RESTORED else .0025,4)
 
 def lathe_leg(cx,cy,name):
     rings=[(.003,.075),(.014,.080),(.055,.081),(.145,.083),(.22,.084),(.30,.091),(.39,.096),(.452,.102),(.476,.095)]
@@ -176,8 +212,8 @@ def ear(x):
         kk=(k+1)%4
         for j in range(N):
             jj=(j+1)%N;ff.append((k*N+j,k*N+jj,kk*N+jj,kk*N+j))
-    ob=mesh_object("厚立耳 · 真镂空",vv,ff);bevel(ob,.006,4)
-for x in (-.512,.512):ear(x)
+    ob=mesh_object("厚立耳 · 真镂空",vv,ff);bevel(ob,.006,5)
+for x in (-.516,.516):ear(x)
 
 # Low, flattened relief rather than tubes, decals or flat image textures.
 # Each path is swept as a broad rounded ribbon embedded in the vessel surface.
@@ -190,14 +226,15 @@ class Relief:
             if not clean or hypot(p[0]-clean[-1][0],p[1]-clean[-1][1])>1e-7:clean.append(p)
         if len(clean)<2:return
         base=len(self.v)
-        section=[(-1,-.14),(-1,.08),(-.78,.71),(-.42,1),(.42,1),(.78,.71),(1,.08),(1,-.14)]
+        section=[(-1,-.21),(-1,.02),(-.83,.54),(-.49,.95),(.49,.95),(.83,.54),(1,.02),(1,-.21)]
         for i,(u,v) in enumerate(clean):
             a=clean[max(0,i-1)];b=clean[min(len(clean)-1,i+1)]
             dx=b[0]-a[0];dy=b[1]-a[1];ln=max(1e-8,hypot(dx,dy))
             lx=-dy/ln;ly=dx/ln
             taper=.84 if i in (0,len(clean)-1) else 1.
+            irregular=1+(.018 if RESTORED else .055)*sin(u*813+v*471)*sin(v*309-u*517)
             for lateral,h in section:
-                self.v.append(mapper(u+lx*width*lateral*taper,v+ly*width*lateral*taper,h*lift*taper))
+                self.v.append(mapper(u+lx*width*lateral*taper,v+ly*width*lateral*taper,h*lift*taper*irregular))
             if i:
                 for j in range(8):
                     k=(j+1)%8;o=base+(i-1)*8;p=base+i*8
@@ -336,14 +373,14 @@ for cx,cy,rings in legs:
 
 # Ears are sculptural. The front of each is embellished with paired volutes,
 # stylised animal forms and a small central figure; middle opening is real.
-for x in (-.512,.512):
+for x in (-.516,.516):
     sx=1 if x>0 else -1
     def ear_map(u,z,h,x=x,sx=sx):return (x+sx*(.038+h-.0006),u,z)
     for sign in (-1,1):
         u=sign*.111
-        field(ear_map,u-.031,u+.031,1.025,1.260,.014)
-        for z in (1.075,1.165,1.238):
-            mask(ear_map,u,z,.031,.038,True)
+        field(ear_map,u-.025,u+.025,1.038,1.255,.0135)
+        for z in (1.075,1.165,1.232):
+            mask(ear_map,u,z,.025,.035,True)
         # Small continuous scroll ornaments.
         detail.path(ear_map,[(u+sign*.016*sin(i*pi/18),1.09+i*.0046) for i in range(33)],.0022,.0019)
     field(ear_map,-.095,.095,1.266,1.308,.014)
@@ -354,8 +391,8 @@ for x in (-.512,.512):
         for z in (1.066,1.125,1.185,1.242):
             detail.path(inner_ear_map,oval(u,z,.016,.022),.00165,.0017)
             detail.path(inner_ear_map,[(u-.012,z),(u,z+.012),(u+.012,z)],.0015,.0015)
-    def ear_base(u,z,h,sx=sx):return (sx*(.550+h-.0003),u,z)
-    for u in (-.11,.11):mask(ear_base,u,.983,.027,.036,True)
+    def ear_base(u,z,h,sx=sx):return (sx*(.556+h-.0003),u,z)
+    for u in (-.11,.11):mask(ear_base,u,.979,.024,.029,True)
     # Side-facing fish-inspired abstract ribbon, not an invented inscription.
     for sign in (-1,1):
         def cheek_map(u,z,h,x=x,sign=sign):return (x+u,sign*(.139+h-.0005),z)
@@ -375,7 +412,7 @@ def rounded_box(name,location,scale,angle=0):
     return o
 for sx in (-1,1):
     for sy in (-1,1):
-        rounded_box("立耳下端浮饰",(sx*.535,sy*.110,.981),(.030,.057,.089),0)
+        rounded_box("立耳下端浮饰",(sx*.538,sy*.110,.981),(.036,.057,.089),0)
 for sx in (-1,1):
     for sy in (-1,1):
         for k in range(9):
