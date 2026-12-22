@@ -478,7 +478,7 @@ for screen in bpy.data.screens:
             sp.region_3d.view_distance=2.1;sp.region_3d.view_perspective="ORTHO"
             sp.shading.type="MATERIAL";sp.shading.use_scene_lights=False;sp.shading.use_scene_world=False
             if any(sl.name=="studio.exr" and sl.type=="WORLD" for sl in bpy.context.preferences.studio_lights):sp.shading.studio_light="studio.exr"
-            sp.shading.use_studiolight_view_rotation=True;sp.shading.studiolight_intensity=1.5;sp.shading.studiolight_background_alpha=0.
+            sp.shading.use_studiolight_view_rotation=False;sp.shading.studiolight_intensity=1.5;sp.shading.studiolight_background_alpha=0.
         except (AttributeError,TypeError,RuntimeError):pass
 bpy.ops.object.select_all(action="DESELECT")
 bpy.context.preferences.filepaths.save_version=0

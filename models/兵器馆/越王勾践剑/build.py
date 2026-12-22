@@ -522,7 +522,7 @@ for screen in bpy.data.screens:
             space.shading.use_scene_world=False
             if any(sl.name=='studio.exr' and sl.type=='WORLD' for sl in bpy.context.preferences.studio_lights):
                 space.shading.studio_light='studio.exr'
-            space.shading.use_studiolight_view_rotation=True
+            space.shading.use_studiolight_view_rotation=False
             space.shading.studiolight_intensity=1.5
             space.shading.studiolight_background_alpha=0.0
         except (AttributeError, TypeError, RuntimeError):
