@@ -459,10 +459,15 @@ def cylinder(name,x,r,depth,mat,scale=(1,1,1),z=0):
     ob.modifiers.new("Smooth metallic face","WEIGHTED_NORMAL")
     return ob
 
-# Dark grip, disc pommel and rounded guard; simplified shapes, visually aged.
-cylinder("Exhibit grip",-2.47,.124,.83,grip,scale=(.91,1,1))
-for x in (-2.85,-2.13):
-    cylinder("Subtle grip collar",x,.139,.05,dark)
+# Seat the collar just inside the guard's end, clear of both decorated faces.
+guard_x, guard_half_width = -2.04, .115
+collar_depth = .05
+grip_start = -2.85
+grip_end = guard_x - guard_half_width - collar_depth / 2 + .005
+grip_length = grip_end - grip_start
+cylinder("Exhibit grip", (grip_start + grip_end) / 2, .124, grip_length, grip, scale=(.91,1,1))
+for x in (grip_start, grip_end):
+    cylinder("Subtle grip collar", x, .139, collar_depth, dark)
 cylinder("Round disc pommel",-2.923,.226,.12,dark,scale=(1,1,1))
 cylinder("Pommel lip",-2.969,.213,.036,bronze)
 def ring_x(name,x,r,tube,mat):
@@ -473,10 +478,10 @@ for i in range(11):
     ring_x("Concentric pommel ornament",-2.988,.04+i*.015,.0042,raised)
 for x in (-2.955, -2.899):
     ring_x("Pommel edge moulding", x, .225, .0038, raised)
-for x in (-2.848,-2.121):
+for x in (grip_start, grip_end):
     ring_x("Collar fillet", x, .139, .0035, raised)
 
-guard=rounded_box("Bronze guard",(-2.04,0,0),(.115,.268,.103),dark,.046)
+guard=rounded_box("Bronze guard",(guard_x,0,0),(guard_half_width,.268,.103),dark,.046)
 rounded_box("Upper bronze trim",(-1.955,0,0),(.023,.239,.088),raised,.018)
 
 # Decorative cloud scrolls, no internal hardware.
@@ -503,7 +508,7 @@ if RESTORED:
     for j in range(64*turns+1):
         u = j / (64*turns)
         a = 2*pi*turns*u
-        pts.append((-2.83+.681*u, .123*cos(a), .112*sin(a)))
+        pts.append((grip_start + grip_length*u, .123*cos(a), .112*sin(a)))
     curve_line("Silk winding", pts, grip, .0032)
 
 
