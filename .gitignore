@@ -1,0 +1,21 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+node_modules/
+
+# Blender automatic backups (not source .blend files)
+*.blend[0-9]*
+
+# Generated artwork files (managed separately from source)
+/output/
+
+# Local VS Code workspace settings
+/.vscode/settings.json
