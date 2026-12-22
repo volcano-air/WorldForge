@@ -33,6 +33,7 @@ PREVIEW = "--preview" in sys.argv
 RESTORED = "--restored" in sys.argv
 # Vector outlines of the bird-worm inscription.
 # Derived from Yutwong, Deciphering the sword.jpg, CC BY-SA 3.0.
+# This data block is licensed under CC BY-SA 3.0, not MIT; see THIRD_PARTY_NOTICES.md.
 # https://commons.wikimedia.org/wiki/File:Deciphering_the_sword.jpg
 # Normalized 2D decorative outlines; not a raster texture.
 _PRESENT_ORNAMENT = (
@@ -113,6 +114,7 @@ _PRESENT_ORNAMENT = (
 )
 
 # Restored decorative outlines from Yutwong’s Deciphering the sword.jpg (CC BY-SA 3.0).
+# This data block is licensed under CC BY-SA 3.0, not MIT; see THIRD_PARTY_NOTICES.md.
 # https://commons.wikimedia.org/wiki/File:Deciphering_the_sword.jpg
 # Low-contrast strokes recovered and local gaps closed. This is a visual reconstruction, not epigraphic evidence.
 _RESTORED_ORNAMENT = (
