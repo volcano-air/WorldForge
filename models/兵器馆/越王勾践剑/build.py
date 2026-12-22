@@ -6,7 +6,7 @@ not physical measurements, manufacturing geometry or a conservation scan.
 Run: blender -b -t 8 -P build.py -- --preview
 """
 from pathlib import Path
-from math import pi, sin, cos, sqrt
+from math import pi, sin, cos
 import sys
 try:
     import bpy
@@ -22,12 +22,16 @@ except ModuleNotFoundError as exc:
     launch_artwork = runpy.run_path(str(launcher))["launch_artwork"]
     raise SystemExit(launch_artwork(__file__, sys.argv[1:],
                                    [["--build-only"], ["--build-only", "--restored"]]))
+import bmesh
 import numpy as np
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parent
 PROJECT = next((p for p in ROOT.parents if (p / "run.py").is_file()), ROOT)
 OUT = PROJECT / "output" / ROOT.relative_to(PROJECT)
+sys.path.insert(0, str(PROJECT / "shared"))
+from exhibit import configure_preview, save_exhibit, studio_world
+
 OUT.mkdir(parents=True, exist_ok=True)
 PREVIEW = "--preview" in sys.argv
 RESTORED = "--restored" in sys.argv
@@ -246,7 +250,7 @@ if RESTORED:
     bronze=material("Unweathered bronze / soft polished gold-brown",(.42,.255,.099),.90,.24,True)
     dark=material("Dark warm bronze fittings",(.19,.112,.047),.84,.28,True)
     raised=material("Fresh bronze ornament",(.41,.254,.105),.88,.23,True)
-    blue=material("Complete blue glass ornament",(.018,.115,.23),.18,.20,True)
+    blue=material("Complete blue glass ornament",(.009,.084,.202),.14,.24,True)
     green=material("Complete turquoise ornament",(.036,.25,.17),.12,.27,True)
     recess=blue
     # An understated, conjectural silk appearance, visual shader only.
@@ -255,19 +259,19 @@ if RESTORED:
     gp.inputs["Sheen Weight"].default_value=.11
     tc=gn.new("ShaderNodeTexCoord")
     wave=gn.new("ShaderNodeTexWave");wave.wave_type="BANDS";wave.bands_direction="Z"
-    wave.inputs["Scale"].default_value=17.;wave.inputs["Distortion"].default_value=.10
+    wave.inputs["Scale"].default_value=82.;wave.inputs["Distortion"].default_value=.10
     gl.new(tc.outputs["Generated"],wave.inputs["Vector"])
     silk=gn.new("ShaderNodeValToRGB")
     silk.color_ramp.elements[0].color=(.020,.006,.004,1)
     silk.color_ramp.elements[1].color=(.058,.019,.011,1)
     gl.new(wave.outputs["Fac"],silk.inputs[0]);gl.new(silk.outputs[0],gp.inputs["Base Color"])
-    sb=gn.new("ShaderNodeBump");sb.inputs["Strength"].default_value=.057;sb.inputs["Distance"].default_value=.0016
+    sb=gn.new("ShaderNodeBump");sb.inputs["Strength"].default_value=.028;sb.inputs["Distance"].default_value=.0016
     gl.new(wave.outputs["Fac"],sb.inputs["Height"]);gl.new(sb.outputs["Normal"],gp.inputs["Normal"])
 else:
     bronze=material("Bronze / warm worn highlights",(.31,.19,.071),.88,.33,True)
-    dark=material("Darkened bronze",(.055,.044,.028),.78,.34,True)
+    dark=material("Darkened bronze",(.086,.065,.035),.78,.35,True)
     raised=material("Soft aged ornament",(.24,.14,.051),.86,.33,True)
-    blue=material("Weathered blue glass",(.017,.15,.195),.30,.26,True)
+    blue=material("Weathered blue glass",(.008,.094,.146),.23,.29,True)
     green=material("Turquoise inlay",(.036,.21,.15),.15,.40,True)
     recess=material("Vacant dark inlay",(.036,.026,.015),.45,.56,True)
 
@@ -293,32 +297,67 @@ def patterned_material():
         return op("ABSOLUTE",op("SUBTRACT",op("FRACT",op("ADD",z,.5)),.5))
     d=op("MINIMUM",distance(op("ADD",op("ADD",x,y),warp)),
                   distance(op("SUBTRACT",op("SUBTRACT",x,y),warp)))
+    # Use object coordinates so the grain keeps its scale across the long face.
+    wear = n.new("ShaderNodeTexNoise")
+    wear.inputs["Scale"].default_value = 42
+    wear.inputs["Detail"].default_value = 3.5
+    l.new(uv.outputs["Object"], wear.inputs["Vector"])
+    d = op("ADD", d, op("MULTIPLY", op("SUBTRACT", wear.outputs["Fac"], .5),
+                        .045 if RESTORED else .14))
     ramp=n.new("ShaderNodeValToRGB")
     cr=ramp.color_ramp
-    cr.elements[0].position=.075;cr.elements[0].color=(.014,.019,.016,1) if RESTORED else (.025,.027,.023,1)
+    cr.elements[0].position=.042;cr.elements[0].color=(.029,.035,.027,1) if RESTORED else (.033,.043,.031,1)
     cr.elements[1].position=.38;cr.elements[1].color=(.37,.228,.085,1) if RESTORED else (.246,.147,.055,1)
-    cr.elements.new(.16).color=(.035,.031,.021,1) if RESTORED else (.051,.045,.033,1)
-    cr.elements.new(.24).color=(.27,.173,.066,1) if RESTORED else (.185,.111,.042,1)
+    cr.elements.new(.095).color=(.069,.057,.035,1) if RESTORED else (.068,.062,.039,1)
+    cr.elements.new(.155).color=(.32,.204,.081,1) if RESTORED else (.202,.133,.055,1)
     cr.interpolation="EASE"
     l.new(d,ramp.inputs[0])
-    noise=n.new("ShaderNodeTexNoise");noise.inputs["Scale"].default_value=24;noise.inputs["Detail"].default_value=3.8;noise.inputs["Roughness"].default_value=.66
-    l.new(uv.outputs["Generated"],noise.inputs["Vector"])
+    noise=n.new("ShaderNodeTexNoise");noise.inputs["Scale"].default_value=6;noise.inputs["Detail"].default_value=3.8;noise.inputs["Roughness"].default_value=.66
+    l.new(uv.outputs["Object"],noise.inputs["Vector"])
     nr=n.new("ShaderNodeValToRGB");nr.color_ramp.elements[0].position=.12;nr.color_ramp.elements[0].color=(.42,.37,.31,1)
     nr.color_ramp.elements[1].position=.83;nr.color_ramp.elements[1].color=(1.0,.94,.78,1);l.new(noise.outputs["Fac"],nr.inputs[0])
-    grain=n.new("ShaderNodeMixRGB");grain.blend_type="MULTIPLY";grain.inputs[0].default_value=.12 if RESTORED else .59
+    grain=n.new("ShaderNodeMixRGB");grain.blend_type="MULTIPLY";grain.inputs[0].default_value=.22 if RESTORED else .55
     l.new(ramp.outputs[0],grain.inputs[1]);l.new(nr.outputs[0],grain.inputs[2])
     # The unpatterned outline and faint central gleam are material bands, not decals.
     rim=op("ABSOLUTE",op("SUBTRACT",op("MULTIPLY",split.outputs["Y"],2),1))
     band=n.new("ShaderNodeValToRGB");band.color_ramp.elements[0].position=.77;band.color_ramp.elements[0].color=(0,0,0,1)
     band.color_ramp.elements[1].position=.89;band.color_ramp.elements[1].color=(1,1,1,1);l.new(rim,band.inputs[0])
     mix=n.new("ShaderNodeMixRGB");mix.inputs[2].default_value=(.46,.30,.122,1) if RESTORED else (.30,.191,.077,1)
-    l.new(band.outputs[0],mix.inputs[0]);l.new(grain.outputs[0],mix.inputs[1]);l.new(mix.outputs[0],p.inputs["Base Color"])
-    rough=n.new("ShaderNodeMapRange");rough.inputs["To Min"].default_value=.24 if RESTORED else .32;rough.inputs["To Max"].default_value=.32 if RESTORED else .46;l.new(noise.outputs["Fac"],rough.inputs["Value"]);l.new(rough.outputs["Result"],p.inputs["Roughness"])
+    l.new(band.outputs[0],mix.inputs[0])
+    l.new(grain.outputs[0],mix.inputs[1])
+
+    # Temper the diamond contrast beneath the two inscription rows, obverse only.
+    generated = n.new("ShaderNodeSeparateXYZ")
+    l.new(uv.outputs["Generated"], generated.inputs[0])
+    obverse = op("GREATER_THAN", generated.outputs["Z"], .5)
+    extent = .326 if RESTORED else .294
+    row = op("ABSOLUTE", op("SUBTRACT", rim, .335))
+    falloff = op("MAXIMUM", op("MULTIPLY", op("SUBTRACT", split.outputs["X"], extent), 9),
+                 op("SUBTRACT", row, .205))
+    fade = n.new("ShaderNodeMapRange")
+    fade.interpolation_type = "SMOOTHSTEP"
+    fade.inputs["From Min"].default_value = -.04
+    fade.inputs["From Max"].default_value = .19
+    fade.inputs["To Min"].default_value = .89
+    fade.inputs["To Max"].default_value = 0
+    l.new(falloff, fade.inputs["Value"])
+    lettering = op("MULTIPLY", obverse, fade.outputs["Result"])
+    ground = n.new("ShaderNodeMixRGB")
+    ground.inputs[2].default_value = (.043,.031,.015,1) if RESTORED else (.028,.031,.018,1)
+    l.new(lettering, ground.inputs[0])
+    l.new(mix.outputs[0], ground.inputs[1])
+    l.new(ground.outputs[0], p.inputs["Base Color"])
+    rough=n.new("ShaderNodeMapRange");rough.inputs["To Min"].default_value=.24 if RESTORED else .32;rough.inputs["To Max"].default_value=.32 if RESTORED else .46;l.new(noise.outputs["Fac"],rough.inputs["Value"])
+    # The dark ornament scatters light more than the polished margins.
+    finish = op("ADD", rough.outputs["Result"],
+                op("ADD", op("MULTIPLY", op("LESS_THAN", d, .115), .07),
+                   op("MULTIPLY", lettering, .19)))
+    l.new(finish, p.inputs["Roughness"])
     if RESTORED:
         rm=n.new("ShaderNodeMixRGB");rm.inputs[2].default_value=(.23,.23,.23,1)
-        l.new(band.outputs[0],rm.inputs[0]);l.new(rough.outputs["Result"],rm.inputs[1]);l.new(rm.outputs[0],p.inputs["Roughness"])
+        l.new(band.outputs[0],rm.inputs[0]);l.new(finish,rm.inputs[1]);l.new(rm.outputs[0],p.inputs["Roughness"])
     detail=n.new("ShaderNodeTexNoise");detail.inputs["Scale"].default_value=210;detail.inputs["Detail"].default_value=2.5
-    l.new(uv.outputs["Generated"],detail.inputs["Vector"])
+    l.new(uv.outputs["Object"],detail.inputs["Vector"])
     bump=n.new("ShaderNodeBump");bump.inputs["Strength"].default_value=.014 if RESTORED else .070;bump.inputs["Distance"].default_value=.0035
     l.new(detail.outputs["Fac"],bump.inputs["Height"]);l.new(bump.outputs["Normal"],p.inputs["Normal"])
     return m
@@ -380,6 +419,12 @@ letters=bpy.data.objects.new("Bird-worm inscription - vector geometry",cu)
 scene.collection.objects.link(letters);letters.data.materials.append(glyph_mat)
 bpy.ops.object.select_all(action="DESELECT");letters.select_set(True);bpy.context.view_layer.objects.active=letters
 bpy.ops.object.convert(target="MESH");letters=bpy.context.object
+# Re-triangulate thin, nearly collinear strokes before projecting the contours.
+bm = bmesh.new()
+bm.from_mesh(letters.data)
+bmesh.ops.beautify_fill(bm, faces=list(bm.faces), edges=list(bm.edges))
+bm.to_mesh(letters.data)
+bm.free()
 # Lay decorative shapes onto the visual display relief's obverse.
 for vertex in letters.data.vertices:
     xx,yy=vertex.co.x,vertex.co.y
@@ -387,8 +432,12 @@ for vertex in letters.data.vertices:
     t=(yy-.5)*(1.30 if RESTORED else 1.18)
     w=float(np.interp(u,[row[0] for row in p],[row[1] for row in p]))
     z=.073-(.073-.059)*abs(t)/.70
-    vertex.co=(xstart+L*u,t*w,z+.0028)
+    vertex.co=(xstart+L*u,t*w,z+.0007)
+# Give the filled outlines shallow sidewalls when viewed at grazing angles.
 letters.data.update()
+solid = letters.modifiers.new("Inset lettering depth", "SOLIDIFY")
+solid.thickness = .0014
+solid.offset = -1
 
 def rounded_box(name,loc,scale,mat,bevel=.04):
     bpy.ops.mesh.primitive_cube_add(size=2,location=loc)
@@ -415,42 +464,95 @@ for x in (-2.85,-2.13):
 cylinder("Round disc pommel",-2.923,.226,.12,dark,scale=(1,1,1))
 cylinder("Pommel lip",-2.969,.213,.036,bronze)
 def ring_x(name,x,r,tube,mat):
-    bpy.ops.mesh.primitive_torus_add(major_segments=80,minor_segments=10,location=(x,0,0),rotation=(0,pi/2,0),major_radius=r,minor_radius=tube)
+    bpy.ops.mesh.primitive_torus_add(major_segments=112,minor_segments=16,location=(x,0,0),rotation=(0,pi/2,0),major_radius=r,minor_radius=tube)
     ob=bpy.context.object;ob.name=name;ob.data.materials.append(mat)
     for f in ob.data.polygons:f.use_smooth=True
 for i in range(11):
-    ring_x("Concentric pommel ornament",-2.995,.04+i*.015,.0042,raised)
-guard=rounded_box("Bronze guard",-np.array([2.04,0,0]),(.115,.268,.103),dark,.062)
+    ring_x("Concentric pommel ornament",-2.988,.04+i*.015,.0042,raised)
+for x in (-2.955, -2.899):
+    ring_x("Pommel edge moulding", x, .225, .0038, raised)
+for x in (-2.848,-2.121):
+    ring_x("Collar fillet", x, .139, .0035, raised)
+
+guard=rounded_box("Bronze guard",(-2.04,0,0),(.115,.268,.103),dark,.046)
 rounded_box("Upper bronze trim",(-1.955,0,0),(.023,.239,.088),raised,.018)
 
 # Decorative cloud scrolls, no internal hardware.
-def curve_line(name,pts,mat,r=.009):
-    cu=bpy.data.curves.new(name,"CURVE");cu.dimensions="3D";cu.resolution_u=10;cu.bevel_depth=r;cu.bevel_resolution=3
-    sp=cu.splines.new("POLY");sp.points.add(len(pts)-1)
-    for q,xyz in zip(sp.points,pts):q.co=(*xyz,1)
-    ob=bpy.data.objects.new(name,cu);scene.collection.objects.link(ob);ob.data.materials.append(mat)
+def curve_line(name, pts, mat, r=.009, closed=False):
+    cu = bpy.data.curves.new(name, "CURVE")
+    cu.dimensions = "3D"
+    cu.bevel_depth, cu.bevel_resolution = r, 3
+    cu.use_fill_caps = True
+    sp = cu.splines.new("POLY")
+    sp.points.add(len(pts)-1)
+    for q, xyz in zip(sp.points, pts):
+        q.co = (*xyz,1)
+    sp.use_cyclic_u = closed
+    ob = bpy.data.objects.new(name,cu)
+    scene.collection.objects.link(ob)
+    cu.materials.append(mat)
     return ob
 
-def inlay(name,x,y,z,r,sy,mat):
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=40,ring_count=20,location=(x,y,z))
-    ob=bpy.context.object;ob.name=name;ob.scale=(r,r*sy,.012);ob.data.materials.append(mat)
-    for f in ob.data.polygons:f.use_smooth=True
-    return ob
+
+if RESTORED:
+    # A single continuous silk binding with a fine raised edge.
+    turns = 21
+    pts = []
+    for j in range(64*turns+1):
+        u = j / (64*turns)
+        a = 2*pi*turns*u
+        pts.append((-2.83+.681*u, .123*cos(a), .112*sin(a)))
+    curve_line("Silk winding", pts, grip, .0032)
+
+
+def setting(y, side, radius, mat, vacant):
+    # A shallow bronze bezel encloses the glass or the dark, empty recess.
+    n = 64
+    def point(i, r, h):
+        a = 2*pi*i/n
+        return (-2.044 + radius*r*cos(a), y + radius*r*1.15*sin(a), side*(.103+h))
+    profile = [(1.27,-.003), (1.22,.0015), (1.12,.005), (1.07,.007),
+               (1.0,.006), (.97,.003), (.96,-.002)]
+    vertices = [point(i,r,h) for r,h in profile for i in range(n)]
+    faces = []
+    for j in range(len(profile)):
+        for i in range(n):
+            a,b = j*n, (j+1)%len(profile)*n
+            k = (i+1)%n
+            face = (a+i,a+k,b+k,b+i)
+            faces.append(face if side>0 else tuple(reversed(face)))
+    bezel = mesh_obj("Guard bezel", vertices, faces, [raised])
+    for f in bezel.data.polygons:
+        f.use_smooth = True
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=56, ring_count=24, location=(-2.044,y,.103*side))
+    stone = bpy.context.object
+    stone.name = "Vacant setting" if vacant else "Glass / turquoise"
+    stone.scale = (radius*1.025, radius*1.18, .0016 if vacant else .0115)
+    stone.data.materials.append(mat)
+    for f in stone.data.polygons:
+        f.use_smooth=True
+
+
 for side in (1,-1):
-    z=side*.105
-    for i,y in enumerate((-0.174,0,.165)):
-        mat=(recess if i==0 else blue) if side==1 else green
-        rr=.038 if i==1 else .045
-        inlay("Guard inlay setting",-2.06,y,z,rr*1.18,1.08,raised)
-        inlay("Glass / turquoise ornament",-2.06,y,z+side*.007,rr,1.08,mat)
-    for y in (-.118,.115):
-        for sign in (-1,1):
+    for i, y in enumerate((-.156,0,.156)):
+        mat = (recess if i==0 else blue) if side==1 else green
+        setting(y, side, .043 if i==1 else .039, mat, side==1 and i==0 and not RESTORED)
+    # Round the corners of the continuous border and seat each scroll in the face.
+    border = []
+    for sx, sy, start in ((1,1,0),(-1,1,1),(-1,-1,2),(1,-1,3)):
+        for j in range(13):
+            a = (start+j/12)*pi/2
+            border.append((-2.04+sx*.042+.025*cos(a),sy*.191+.025*sin(a),side*.103))
+    curve_line("Guard border",border,raised,.0035,True)
+    for sy in (-1,1):
+        for sx in (-1,1):
             pts=[]
-            for j in range(50):
-                t=j/49;ang=sign*(.7+4.3*t)
-                rad=.047*(1-.82*t)
-                pts.append((-2.04+.060*sign+rad*cos(ang)*.65,y+rad*sin(ang),z+side*.003))
-            curve_line("Soft cloud relief",pts,raised,.006)
+            for j in range(72):
+                t=j/71
+                ang = 2*pi*(1.17*t+.5)
+                rad = .035*(1-.86*t)
+                pts.append((-2.04+sx*(.03+rad*cos(ang)),sy*(.080+rad*.87*sin(ang)),side*.103))
+            curve_line("Cloud scroll",pts,raised,.0045)
 
 artifact=list(scene.objects)
 col=bpy.data.collections.new("ARTIFACT - digital exhibit")
@@ -475,16 +577,10 @@ def area(name,pos,energy,color,size,ysize=None,target=(0,0,0)):
     return ob
 area("Large warm museum softbox",(-1.8,-3.4,5.2),670,(1,.93,.83),5.0,2.2)
 area("Cool rim strip",(0,3.2,2.2),460,(.76,.87,1),6.0,1.2)
-area("Fill on bronze",-np.array([-3.5,1.1,-2.7]),170,(1,.93,.84),3.0)
+area("Fill on bronze",(3.5,-1.1,2.7),170,(1,.93,.84),3.0)
 area("Long top reflection",(0,.4,6.5),180,(1,.98,.94),6.3,1.0)
 # Both visual variants use the same fixed studio lighting.
-if bpy.app.version < (5,0,0): scene.world.use_nodes=True
-wn=scene.world.node_tree.nodes;wl=scene.world.node_tree.links
-wn.clear()
-env=wn.new("ShaderNodeBackground");env.inputs["Color"].default_value=(.13,.15,.19,1);env.inputs["Strength"].default_value=.42
-background=wn.new("ShaderNodeBackground");background.inputs["Color"].default_value=(.29,.285,.275,1);background.inputs["Strength"].default_value=1.
-path=wn.new("ShaderNodeLightPath");blend=wn.new("ShaderNodeMixShader");out=wn.new("ShaderNodeOutputWorld")
-wl.new(path.outputs["Is Camera Ray"],blend.inputs[0]);wl.new(env.outputs[0],blend.inputs[1]);wl.new(background.outputs[0],blend.inputs[2]);wl.new(blend.outputs[0],out.inputs["Surface"])
+studio_world(scene, strength=.74)
 bpy.ops.object.camera_add(location=(.1,-3.45,8.5))
 cam=bpy.context.object;cam.name="Museum overview";aim(cam,(-.15,0,.06));cam.data.type="ORTHO";cam.data.ortho_scale=6.6;cam.data.lens=50;scene.camera=cam
 scene.render.engine="CYCLES"
@@ -493,54 +589,6 @@ scene.cycles.samples=(100 if RESTORED else 72) if PREVIEW else 128
 scene.cycles.use_denoising=not PREVIEW
 scene.render.resolution_x=(2400 if RESTORED else 1800) if PREVIEW else 2800
 scene.render.resolution_y=(1200 if RESTORED else 900) if PREVIEW else 1400
-scene.render.resolution_percentage=100
-scene.view_settings.view_transform="AgX"
-scene.view_settings.look="AgX - Medium High Contrast"
-scene.view_settings.exposure=.18
-scene.render.image_settings.file_format="PNG"
-scene.render.film_transparent=False
-scene.render.filepath=f"//{STEM}.png"
-# More temporal samples for clean interactive material preview (when supported).
-eevee_settings=getattr(scene, "eevee", None)
-if eevee_settings is not None and hasattr(eevee_settings, "taa_samples"):
-    eevee_settings.taa_samples=64
-# Open directly in a clean, orbitable standard material-preview view.
-bpy.ops.object.select_all(action='DESELECT')
-for screen in bpy.data.screens:
-    for ui_area in screen.areas:
-        if ui_area.type != 'VIEW_3D':
-            continue
-        space=ui_area.spaces.active
-        try:
-            space.overlay.show_overlays=False
-            space.region_3d.view_location=(-.15,0,.06)
-            space.region_3d.view_rotation=cam.rotation_euler.to_quaternion()
-            space.region_3d.view_distance=7.5
-            space.region_3d.view_perspective='ORTHO'
-            space.shading.type='MATERIAL'
-            space.shading.use_scene_lights=False
-            space.shading.use_scene_world=False
-            if any(sl.name=='studio.exr' and sl.type=='WORLD' for sl in bpy.context.preferences.studio_lights):
-                space.shading.studio_light='studio.exr'
-            space.shading.use_studiolight_view_rotation=False
-            space.shading.studiolight_intensity=1.5
-            space.shading.studiolight_background_alpha=0.0
-        except (AttributeError, TypeError, RuntimeError):
-            pass  # Optional viewport preferences vary across Blender releases.
-bpy.context.preferences.filepaths.save_version=0
-# Geometry and native shader nodes are self-contained; no image textures.
-assert not any(i.type != "RENDER_RESULT" for i in bpy.data.images), "Unexpected image asset"
-assert not any(n.type == "TEX_IMAGE" for m in bpy.data.materials if m.node_tree is not None for n in m.node_tree.nodes), "Unexpected image texture"
-bpy.ops.wm.save_as_mainfile(filepath=str(OUT/f"{STEM}.blend"))
-if "--build-only" in sys.argv:
-    print("Saved scene in",OUT)
-    sys.exit(0)
-try:
-    bpy.ops.render.render(write_still=True)
-except RuntimeError as err:
-    if "denoise" not in str(err).lower():
-        raise
-    scene.cycles.use_denoising=False
-    bpy.ops.wm.save_as_mainfile(filepath=str(OUT/f"{STEM}.blend"))
-    bpy.ops.render.render(write_still=True)
-print("Saved scene and still in",OUT)
+
+configure_preview(scene, cam, (-.15, 0, .19), distance=4.85, strength=2.55, rotation=.18)
+save_exhibit(scene, OUT / STEM, build_only="--build-only" in sys.argv)

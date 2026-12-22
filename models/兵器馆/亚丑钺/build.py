@@ -4,7 +4,7 @@ Arbitrary exhibition units; no physical scale, manufacturing or attachment
 engineering. All forms, ornament and materials are script-generated.
 """
 from pathlib import Path
-from math import pi, sin, cos, sqrt
+from math import pi, sin, cos
 import sys
 try:
     import bpy
@@ -21,11 +21,15 @@ except ModuleNotFoundError as exc:
     raise SystemExit(launch_artwork(__file__, sys.argv[1:],
                                    [["--build-only"], ["--build-only", "--restored"]]))
 from mathutils import Vector
+import bmesh
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 PROJECT = next((p for p in ROOT.parents if (p / "run.py").is_file()), ROOT)
 OUT = PROJECT / "output" / ROOT.relative_to(PROJECT)
+sys.path.insert(0, str(PROJECT / "shared"))
+from exhibit import configure_preview, save_exhibit, studio_world
+
 OUT.mkdir(parents=True, exist_ok=True)
 RESTORED = '--restored' in sys.argv
 PREVIEW = '--preview' in sys.argv
@@ -78,10 +82,10 @@ def bronze_material():
     l.new(big.outputs['Fac'],mix.inputs[1]);l.new(medium.outputs['Fac'],mix.inputs[2])
     if RESTORED:
         # Artistic exposed bronze: muted copper-brown, not painted gold.
-        color=ramp(mix.outputs[0],[(.15,(.15,.085,.045)),(.35,(.22,.135,.073)),(.52,(.35,.23,.13)),(.66,(.43,.30,.18)),(.9,(.50,.37,.24))])
-        roughlo,roughhi=.22,.42;metlo,methi=.98,1.0
+        color=ramp(mix.outputs[0],[(.15,(.19,.106,.053)),(.35,(.262,.156,.079)),(.52,(.34,.214,.108)),(.66,(.39,.261,.139)),(.9,(.45,.324,.184))])
+        roughlo,roughhi=.29,.42;metlo,methi=.91,.98
     else:
-        color=ramp(mix.outputs[0],[(.1,(.012,.017,.013)),(.35,(.019,.024,.018)),(.43,(.028,.039,.028)),(.48,(.035,.058,.042)),(.54,(.027,.063,.046)),(.59,(.060,.101,.077)),(.64,(.085,.073,.043)),(.71,(.20,.124,.06)),(.92,(.21,.13,.052))])
+        color=ramp(mix.outputs[0],[(.1,(.012,.017,.013)),(.35,(.035,.034,.021)),(.43,(.045,.058,.041)),(.48,(.046,.082,.063)),(.54,(.039,.095,.079)),(.59,(.074,.129,.097)),(.64,(.085,.073,.043)),(.71,(.20,.124,.06)),(.92,(.21,.13,.052))])
         roughlo,roughhi=.40,.67;metlo,methi=.44,.77
     grain=ramp(micro.outputs['Fac'],[(.18,(.52,.49,.43)),(.50,(.91,.90,.82)),(.82,(1,1,.93))])
     cm=n.new('ShaderNodeMixRGB');cm.blend_type='MULTIPLY';cm.inputs[0].default_value=.25 if RESTORED else .58
@@ -101,7 +105,7 @@ def bronze_material():
     else:
         range_map(medium.outputs['Fac'],roughlo,roughhi,'Roughness')
     range_map(big.outputs['Fac'],metlo,methi,'Metallic')
-    bump=n.new('ShaderNodeBump');bump.inputs['Strength'].default_value=.065 if RESTORED else .12
+    bump=n.new('ShaderNodeBump');bump.inputs['Strength'].default_value=.042 if RESTORED else .085
     bump.inputs['Distance'].default_value=.0055 if RESTORED else .0105
     l.new(micro.outputs['Fac'],bump.inputs['Height'])
     if RESTORED:
@@ -119,7 +123,7 @@ def simple_metal(name,base,rough,metal):
     m.diffuse_color=(*base,1)
     p=principled_shader(m);p.inputs['Base Color'].default_value=(*base,1);p.inputs['Metallic'].default_value=metal;p.inputs['Roughness'].default_value=rough
     return m
-incision=simple_metal('Subtle incised emblem',(.052,.028,.011) if RESTORED else (.034,.075,.044),.48 if RESTORED else .70,.56)
+incision=simple_metal('Subtle incised emblem',(.052,.028,.011) if RESTORED else (.024,.032,.018),.48 if RESTORED else .70,.56)
 
 # Smooth 2D design paths in imaginary display units; none are measured profiles.
 def bez(p0,p1,p2,p3,count=14):
@@ -199,6 +203,13 @@ def curve_solid(name,outline,holes,material):
     ob=bpy.data.objects.new(name,cu);scene.collection.objects.link(ob);ob.data.materials.append(material)
     bpy.ops.object.select_all(action='DESELECT');ob.select_set(True);bpy.context.view_layer.objects.active=ob;bpy.ops.object.convert(target='MESH')
     ob=bpy.context.object
+    # Curve conversion creates separate coincident rings along the bevel.
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=1e-6)
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
     for f in ob.data.polygons:f.use_smooth=abs(f.normal.z)<.95
     mod=ob.modifiers.new('Exhibit surface normal weighting','WEIGHTED_NORMAL');mod.keep_sharp=True
     return ob
@@ -208,14 +219,21 @@ plate=curve_solid('Openwork ceremonial bronze relief',outer,holes,bronze)
 # eye holes. Simple geometric visual reconstruction, not a mechanical object.
 def elliptical_rim(name,cx,cy,rx,ry,outerx,outery,side):
     vertices=[];faces=[];N=96
-    steps=[(0,.099),(.15,.151),(.36,.184),(.53,.179),(.76,.132),(1,.093)]
+    # Rolled inner lip and a fine outer bead share one continuous profile.
+    steps = [(0,.099), (.05,.135), (.12,.153), (.18,.156), (.23,.151),
+             (.29,.169), (.39,.183), (.49,.185), (.58,.176), (.71,.147),
+             (.78,.133), (.83,.130), (.88,.139), (.93,.135), (1,.102),
+             (.97,.084), (.035,.084)]
     for u,h in steps:
         for i in range(N):
             a=2*pi*i/N
             x=cx+(rx+(outerx-rx)*u)*cos(a);y=cy+(ry+(outery-ry)*u)*sin(a)
             vertices.append((x,y,side*h))
-    for j in range(len(steps)-1):
-        for i in range(N):faces.append((j*N+i,j*N+(i+1)%N,(j+1)*N+(i+1)%N,(j+1)*N+i))
+    for j in range(len(steps)):
+        a, b = j*N, (j+1)%len(steps)*N
+        for i in range(N):
+            k = (i+1)%N
+            faces.append((a+i,a+k,b+k,b+i))
     me=bpy.data.meshes.new(name);me.from_pydata(vertices,[],faces if side<0 else [tuple(reversed(f)) for f in faces]);me.update()
     ob=bpy.data.objects.new(name,me);scene.collection.objects.link(ob);ob.data.materials.append(bronze)
     for f in me.polygons:f.use_smooth=True
@@ -223,7 +241,7 @@ def elliptical_rim(name,cx,cy,rx,ry,outerx,outery,side):
 def raised_stroke(name,pts,width,side,height=.19,mat=None,base=.108):
     # Surface relief ribbon with smooth, low rounded crescent profile.
     # Width and height can vary continuously along the artistic brush stroke.
-    pts=np.array(pts);N=12;verts=[];faces=[]
+    pts=np.array(pts);N=20;verts=[];faces=[]
     for i,((x,y)) in enumerate(pts):
         t=i/(len(pts)-1);d=pts[min(i+1,len(pts)-1)]-pts[max(0,i-1)]
         d=d/(np.linalg.norm(d)+1e-9);nx,ny=-d[1],d[0]
@@ -234,12 +252,18 @@ def raised_stroke(name,pts,width,side,height=.19,mat=None,base=.108):
     for i in range(len(pts)-1):
         for j in range(N):faces.append((i*N+j,i*N+(j+1)%N,(i+1)*N+(j+1)%N,(i+1)*N+j))
     faces.extend([tuple(range(N-1,-1,-1)),tuple(range((len(pts)-1)*N,len(pts)*N))])
+    # Reflecting the extrusion in Z also reverses its winding.
+    if side < 0:
+        faces = [tuple(reversed(f)) for f in faces]
     me=bpy.data.meshes.new(name);me.from_pydata(verts,[],faces);me.update()
     ob=bpy.data.objects.new(name,me);scene.collection.objects.link(ob);ob.data.materials.append(mat or bronze)
     for f in me.polygons:f.use_smooth=True
     return ob
 def simple_path(name,pts,mat,side,r=.008,z=.119,closed=False):
     cu=bpy.data.curves.new(name,'CURVE');cu.dimensions='3D';cu.resolution_u=1;cu.bevel_depth=r;cu.bevel_resolution=3
+    if pts[0] == pts[-1]:
+        pts, closed = pts[:-1], True
+    cu.use_fill_caps = True
     sp=cu.splines.new('POLY');sp.points.add(len(pts)-1)
     for q,(x,y) in zip(sp.points,pts):q.co=(x,y,z*side,1)
     sp.use_cyclic_u=closed
@@ -278,7 +302,7 @@ for side in (1,-1):
                          bez((.16,-.17),(.08,-.14),(.12,-.04),(.18,-.09)))),.052,side,.171)
         # The two cheek emblems have opposite orientation on each displayed face.
         for path in emblem_paths:
-            simple_path('Cheek emblem (approximate seal-script motif)',[(mirror*.90-.30*mirror*x,-.33+.38*y) for x,y in path],incision,side,r=.0065,z=.123)
+            simple_path('Cheek emblem (approximate seal-script motif)',[(mirror*.90-.30*mirror*x,-.33+.38*y) for x,y in path],incision,side,r=.0065,z=.1185)
     # Grin outer relief framing the openwork teeth.
     raised_stroke('Upper mouth border',stitch(bez((-.68,-.28),(-.69,-.36),(-.30,-.42),(0,-.42),30),
               bez((0,-.42),(.30,-.42),(.69,-.36),(.68,-.28),30)),.043,side,.173)
@@ -307,61 +331,16 @@ def area(name,pos,energy,color,size,ysize=None):
     o.data.shape='RECTANGLE' if ysize else 'DISK';o.data.size=size
     if ysize:o.data.size_y=ysize
     aim(o,(0,0,0));return o
-area('Large warm studio softbox',(-3.4,3.6,6),780,(1,.94,.85),5.0,3.0)
+area('Large warm studio softbox',(-3.4,3.6,6),642,(1,.94,.85),5.0,3.0)
 area('Cool rim strip',(3.5,2.1,3.3),530,(.80,.89,1),4.4,1.6)
-area('Soft front fill',(0,-4.0,5.7),290,(1,.96,.90),4.2,2.0)
-area('Top reflection',(.3,.8,7.5),190,(1,.98,.94),5.5,1.2)
-if bpy.app.version < (5,0,0): scene.world.use_nodes=True
-wn=scene.world.node_tree.nodes;wl=scene.world.node_tree.links;wn.clear()
-env=wn.new('ShaderNodeBackground');env.inputs['Color'].default_value=(.13,.15,.19,1);env.inputs['Strength'].default_value=.42
-bg=wn.new('ShaderNodeBackground');bg.inputs['Color'].default_value=(.29,.285,.275,1);bg.inputs['Strength'].default_value=1.
-lp=wn.new('ShaderNodeLightPath');mx=wn.new('ShaderNodeMixShader');out=wn.new('ShaderNodeOutputWorld')
-wl.new(lp.outputs['Is Camera Ray'],mx.inputs[0]);wl.new(env.outputs[0],mx.inputs[1]);wl.new(bg.outputs[0],mx.inputs[2]);wl.new(mx.outputs[0],out.inputs['Surface'])
+area('Soft front fill',(0,-4.0,5.7),232,(1,.96,.90),4.2,2.0)
+area('Top reflection',(-.65,1.35,7.5),112,(1,.98,.94),5.5,1.2)
+studio_world(scene, strength=.72)
 bpy.ops.object.camera_add(location=(.00,-.80,8.5))
 cam=bpy.context.object;cam.name='Neutral object overview';cam.data.type='ORTHO';cam.data.ortho_scale=4.45;aim(cam,(0,-.01,0));scene.camera=cam
 scene.render.engine='CYCLES';scene.cycles.device='CPU';scene.cycles.samples=(100 if RESTORED else 56) if PREVIEW else 128
 scene.cycles.use_denoising=not PREVIEW
 scene.render.resolution_x=1450 if PREVIEW else 2400;scene.render.resolution_y=1450 if PREVIEW else 2400
-scene.render.resolution_percentage=100
-scene.view_settings.view_transform='AgX';scene.view_settings.look='AgX - Medium High Contrast'
-scene.view_settings.exposure=.18
-scene.render.image_settings.file_format='PNG';scene.render.film_transparent=False;scene.render.filepath=f'//{STEM}.png'
-# More temporal samples for clean interactive material preview (when supported).
-eevee_settings=getattr(scene, "eevee", None)
-if eevee_settings is not None and hasattr(eevee_settings, "taa_samples"):
-    eevee_settings.taa_samples=64
-# Open directly in a clean, orbitable standard material-preview view.
-bpy.ops.object.select_all(action='DESELECT')
-for screen in bpy.data.screens:
-    for ui_area in screen.areas:
-        if ui_area.type != 'VIEW_3D':
-            continue
-        space=ui_area.spaces.active
-        try:
-            space.overlay.show_overlays=False
-            space.region_3d.view_location=(0,0,0)
-            space.region_3d.view_rotation=cam.rotation_euler.to_quaternion()
-            space.region_3d.view_distance=5.4
-            space.region_3d.view_perspective='ORTHO'
-            space.shading.type='MATERIAL'
-            space.shading.use_scene_lights=False
-            space.shading.use_scene_world=False
-            if any(sl.name=='studio.exr' and sl.type=='WORLD' for sl in bpy.context.preferences.studio_lights):
-                space.shading.studio_light='studio.exr'
-            space.shading.use_studiolight_view_rotation=False
-            space.shading.studiolight_intensity=1.5
-            space.shading.studiolight_background_alpha=0.0
-        except (AttributeError, TypeError, RuntimeError):
-            pass  # Optional viewport preferences vary across Blender releases.
-bpy.context.preferences.filepaths.save_version=0
-assert not any(i.type!='RENDER_RESULT' for i in bpy.data.images)
-assert not any(n.type=='TEX_IMAGE' for m in bpy.data.materials if m.node_tree is not None for n in m.node_tree.nodes)
-bpy.ops.wm.save_as_mainfile(filepath=str(OUT/f'{STEM}.blend'))
-if '--build-only' not in sys.argv:
-    try:bpy.ops.render.render(write_still=True)
-    except RuntimeError as ex:
-        if 'denoise' not in str(ex).lower():raise
-        scene.cycles.use_denoising=False
-        bpy.ops.wm.save_as_mainfile(filepath=str(OUT/f'{STEM}.blend'))
-        bpy.ops.render.render(write_still=True)
-print('Saved', STEM, 'in', OUT)
+
+configure_preview(scene, cam, (0, -.01, 0), distance=5.35, strength=3.35, rotation=1.12)
+save_exhibit(scene, OUT / STEM, build_only="--build-only" in sys.argv)

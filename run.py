@@ -163,7 +163,10 @@ def interactive_selection():
         options.append(("仅生成 Blender 工程", ["--build-only"]))
     if "--preview" in source:
         options.append(("生成并渲染预览图", ["--preview"]))
-    options.append(("按作品默认方式运行", []))
+    # With these Blender builds no flags means a full render. Running the
+    # Python wrapper directly has different defaults (both .blend files).
+    default_label = "生成并渲染高分辨率图片" if "--preview" in source else "按作品默认方式运行"
+    options.append((default_label, []))
     args = options[choose([label for label, _ in options], "选择生成方式")][1]
     if "--restored" in source:
         args = args + (["--restored"] if choose(["默认版本", "复原版本"], "选择版本") else [])
