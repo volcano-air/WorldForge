@@ -28,7 +28,7 @@ import bmesh
 import numpy as np
 from mathutils import Vector
 
-from shared.blender.exhibit import configure_preview, save_exhibit, studio_world
+from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -328,21 +328,13 @@ root.rotation_euler[0]=.025
 
 # Fixed lights and neutral background shared exactly by both appearances.
 def aim(ob,point):ob.rotation_euler=(Vector(point)-ob.location).to_track_quat('-Z','Y').to_euler()
-def area(name,pos,energy,color,size,ysize=None):
-    bpy.ops.object.light_add(type='AREA',location=pos);o=bpy.context.object;o.name=name;o.data.energy=energy;o.data.color=color
-    o.data.shape='RECTANGLE' if ysize else 'DISK';o.data.size=size
-    if ysize:o.data.size_y=ysize
-    aim(o,(0,0,0));return o
-area('Camera-side softbox',(-1.55,-.15,7.1),270,(1,.96,.91),7.8,6.4)
-area('Cool rim strip',(3.5,2.1,3.3),345,(.80,.89,1),4.4,1.6)
-area('Soft front fill',(-3.8,-3.0,4.5),215,(1,.96,.90),4.2,2.0)
-area('Rear softbox',(.5,1.1,-5.0),105,(1,.98,.94),5.5,4.0)
-studio_world(scene, strength=.72)
 bpy.ops.object.camera_add(location=(.00,-.80,8.5))
 cam=bpy.context.object;cam.name='Neutral object overview';cam.data.type='ORTHO';cam.data.ortho_scale=4.45;aim(cam,(0,-.01,0));scene.camera=cam
 scene.render.engine='CYCLES';scene.cycles.device='CPU';scene.cycles.samples=(100 if RESTORED else 56) if PREVIEW else 128
 scene.cycles.use_denoising=not PREVIEW
 scene.render.resolution_x=1450 if PREVIEW else 2400;scene.render.resolution_y=1450 if PREVIEW else 2400
 
-configure_preview(scene, cam, (0, -.01, 0), distance=5.35, strength=1.65, rotation=1.12)
+center = (0, -.01, 0)
+studio_lighting(scene, cam, center, power=14)
+configure_preview(scene, cam, center, distance=5.35, strength=1.5, rotation=1.12)
 save_exhibit(scene, OUT / STEM, build_only="--build-only" in sys.argv)

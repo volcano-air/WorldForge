@@ -30,7 +30,7 @@ import bmesh
 import numpy as np
 from mathutils import Vector
 
-from shared.blender.exhibit import configure_preview, save_exhibit, studio_world
+from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -576,19 +576,6 @@ root.location.z=.19
 # Seamless neutral background and soft studio light. No stand or floor.
 def aim(ob,point):
     ob.rotation_euler=(Vector(point)-ob.location).to_track_quat("-Z","Y").to_euler()
-def area(name,pos,energy,color,size,ysize=None,target=(0,0,0)):
-    bpy.ops.object.light_add(type="AREA",location=pos);ob=bpy.context.object;ob.name=name;ob.data.energy=energy;ob.data.color=color
-    ob.data.shape="RECTANGLE" if ysize else "DISK";ob.data.size=size
-    if ysize: ob.data.size_y=ysize
-    aim(ob,target)
-    return ob
-area("Camera-side softbox",(-.65,-2.2,5.8),365,(1,.96,.91),7.2,5.6,target=(-.15,0,.19))
-area("Cool rim strip",(0,3.2,2.2),265,(.76,.87,1),6.0,1.2)
-area("Fill on bronze",(3.5,-1.1,2.7),110,(1,.93,.84),3.0)
-area("Long top reflection",(0,.4,6.5),106,(1,.98,.94),6.3,1.0)
-area("Rear softbox",(0,-1.2,-4.6),135,(1,.97,.92),6.5,4.0)
-# Both visual variants use the same fixed studio lighting.
-studio_world(scene, strength=.74)
 bpy.ops.object.camera_add(location=(.1,-3.45,8.5))
 cam=bpy.context.object;cam.name="Museum overview";aim(cam,(-.15,0,.06));cam.data.type="ORTHO";cam.data.ortho_scale=6.6;cam.data.lens=50;scene.camera=cam
 scene.render.engine="CYCLES"
@@ -598,5 +585,7 @@ scene.cycles.use_denoising=not PREVIEW
 scene.render.resolution_x=(2400 if RESTORED else 1800) if PREVIEW else 2800
 scene.render.resolution_y=(1200 if RESTORED else 900) if PREVIEW else 1400
 
-configure_preview(scene, cam, (-.15, 0, .19), distance=4.85, strength=1.2, rotation=.18)
+center = (-.15, 0, .19)
+studio_lighting(scene, cam, center, power=11)
+configure_preview(scene, cam, center, distance=4.85, strength=1.25, rotation=.18)
 save_exhibit(scene, OUT / STEM, build_only="--build-only" in sys.argv)

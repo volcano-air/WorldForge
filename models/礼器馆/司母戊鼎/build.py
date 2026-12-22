@@ -28,7 +28,7 @@ except ModuleNotFoundError as exc:
 import bmesh
 from mathutils import Vector
 
-from shared.blender.exhibit import configure_preview, save_exhibit, studio_world
+from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
 from shared.blender.bronze import bronze_material
 from shared.blender.relief import Relief, bez, oval, soft_path
 
@@ -337,18 +337,11 @@ for feature in (fine,major,detail,glyphs):feature.finish()
 # Conventional fixed studio photography; no per-version lighting tricks.
 def aim(ob,target):
     ob.rotation_euler=(Vector(target)-ob.location).to_track_quat("-Z","Y").to_euler()
-def area(name,pos,energy,color,size,size_y):
-    data=bpy.data.lights.new(name,"AREA");data.energy=energy;data.shape="RECTANGLE";data.size=size;data.size_y=size_y;data.color=color
-    ob=bpy.data.objects.new(name,data);scene.collection.objects.link(ob);ob.location=pos;aim(ob,(0,0,.68))
-area("镜头侧主柔光",(1.56,-3.4,1.58),265,(1,.96,.91),4.1,3.4)
-area("侧面补光",(-2.3,-1.4,1.75),125,(.90,.95,1),2.1,2.5)
-area("背侧轮廓光",(1.0,2.4,2.65),200,(1,.97,.92),2.5,1.8)
-area("顶部柔光",(-.3,.1,3.5),40,(1,.98,.95),2.3,1.4)
-area("低位反光板",(-1.65,-2.4,-.12),10,(1,.96,.90),2.7,1.35)
-studio_world(scene, strength=.96)
 data=bpy.data.cameras.new("展品相机");cam=bpy.data.objects.new("展品相机",data);scene.collection.objects.link(cam)
 cam.location=(2.25,-3.25,2.02);aim(cam,(0,0,.675));cam.data.type="ORTHO";cam.data.ortho_scale=1.76;scene.camera=cam
 scene.render.engine="CYCLES";scene.cycles.device="CPU";scene.cycles.samples=56 if PREVIEW else 160;scene.cycles.use_denoising=not PREVIEW
 scene.render.resolution_x=1450 if PREVIEW else 2400;scene.render.resolution_y=1450 if PREVIEW else 2400
-configure_preview(scene, cam, (0, 0, .675), distance=2.12, strength=2.0, rotation=1.55)
+center = (0, 0, .675)
+studio_lighting(scene, cam, center, power=20)
+configure_preview(scene, cam, center, distance=2.12, strength=1.45, rotation=1.55)
 save_exhibit(scene, OUT / STEM, build_only="--build-only" in sys.argv)

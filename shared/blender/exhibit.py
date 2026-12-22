@@ -1,10 +1,11 @@
 """Blender 展品的材质预览、摄影环境与工程保存。"""
 
 import bpy
+from mathutils import Vector
 
 
 def configure_preview(scene, camera, center, *, distance, strength, rotation):
-    """Preview the camera-side softbox with view-relative studio reflections."""
+    """Combine the fixed three-point lights with view-relative studio reflections."""
     eevee = getattr(scene, "eevee", None)
     if hasattr(eevee, "taa_samples"):
         eevee.taa_samples = 64
@@ -37,6 +38,30 @@ def configure_preview(scene, camera, center, *, distance, strength, rotation):
             if hasattr(shading, "use_studiolight_view_rotation"):
                 shading.use_studiolight_view_rotation = False
             shading.studiolight_background_alpha = 0.0
+
+
+def studio_lighting(scene, camera, center, *, power):
+    """Place a fixed, soft three-point setup around the initial camera view."""
+    rotation = camera.rotation_euler.to_quaternion()
+    distance = 1.5 * camera.data.ortho_scale
+
+    def panel(name, offset, width, height, ratio, color):
+        data = bpy.data.lights.new(name, "AREA")
+        data.shape = "RECTANGLE"
+        data.size, data.size_y = width * distance, height * distance
+        # Keep the same apparent size and illumination across exhibit scales.
+        data.energy = power * ratio * distance**2
+        data.color = color
+        light = bpy.data.objects.new(name, data)
+        scene.collection.objects.link(light)
+        direction = Vector(offset)
+        light.location = Vector(center) + rotation @ (direction * distance)
+        light.rotation_euler = (rotation @ direction.to_track_quat('Z', 'Y')).to_euler()
+
+    panel("侧窗主光", (-.72, .36, .72), 1.55, 1.70, 1.0, (.96, .98, 1))
+    panel("墙面反光", (.72, -.06, .84), 2.05, 1.85, .50, (1, .96, .90))
+    panel("背侧轮廓光", (.62, .60, -.80), .90, 1.35, .30, (1, .99, .97))
+    studio_world(scene, strength=1.85)
 
 
 def studio_world(scene, *, strength):
