@@ -4,34 +4,40 @@ The overall dimensions follow the published NMC catalogue approximately.
 The relief motifs are artistic, editable vector geometry inspired by the
 ancient design; no photographic texture / downloaded mesh is used.
 """
-from pathlib import Path
-from math import sin, cos, pi
+
 import sys
+from math import sin, cos, pi
+from pathlib import Path
+
+# 直接运行时由仓库入口启动 Blender，在 Blender 内继续构建。
+MODEL_DIR = Path(__file__).resolve().parent
+PROJECT = next((p for p in MODEL_DIR.parents if (p / "run.py").is_file()), None)
+if PROJECT is None:
+    raise SystemExit("请保留 WorldForge 仓库目录及根目录的 run.py。")
+sys.path.insert(0, str(PROJECT))
+
 try:
     import bpy
 except ModuleNotFoundError as exc:
     if exc.name != "bpy":
         raise
-    import runpy
-    launcher=next((p/"run.py" for p in Path(__file__).resolve().parents if (p/"run.py").is_file()),None)
-    if launcher is None:
-        raise SystemExit("请保留 WorldForge 仓库目录，或直接用 Blender 运行。")
-    launch_artwork=runpy.run_path(str(launcher))["launch_artwork"]
-    raise SystemExit(launch_artwork(__file__,sys.argv[1:],[["--build-only"],["--build-only","--restored"]]))
+    from run import launch_artwork
+
+    raise SystemExit(launch_artwork(__file__, sys.argv[1:]))
+
 import bmesh
 from mathutils import Vector
 
-ROOT=Path(__file__).resolve().parent
-PROJECT=next((p for p in ROOT.parents if (p/"run.py").is_file()),ROOT)
-OUT=PROJECT/"output"/ROOT.relative_to(PROJECT)
-sys.path.insert(0, str(PROJECT / "shared"))
-from exhibit import configure_preview, save_exhibit, studio_world
-from ritual_bronze import Relief, bez, bronze_material, oval, soft_path
+from shared.blender.exhibit import configure_preview, save_exhibit, studio_world
+from shared.blender.bronze import bronze_material
+from shared.blender.relief import Relief, bez, oval, soft_path
 
-OUT.mkdir(parents=True,exist_ok=True)
-RESTORED="--restored" in sys.argv
-PREVIEW="--preview" in sys.argv
-STEM="司母戊鼎-复原版" if RESTORED else "司母戊鼎-现存版"
+OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
+OUT.mkdir(parents=True, exist_ok=True)
+RESTORED = "--restored" in sys.argv
+PREVIEW = "--preview" in sys.argv
+STEM = f"{MODEL_DIR.name}-{'复原版' if RESTORED else '现存版'}"
+
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.object.delete(use_global=False)
 for m in list(bpy.data.materials):

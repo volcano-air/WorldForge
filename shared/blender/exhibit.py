@@ -1,4 +1,4 @@
-"""Common display settings for WorldForge's procedural Blender exhibits."""
+"""Blender 展品的材质预览、摄影环境与工程保存。"""
 
 import bpy
 

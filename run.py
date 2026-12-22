@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 EXE = "blender.exe" if os.name == "nt" else "blender"
@@ -47,7 +47,7 @@ def windows_registry():
                                     pass
                                 try:
                                     icon = str(winreg.QueryValueEx(app, "DisplayIcon")[0])
-                                    match = re.search(r'^\s*"?(.+?blender\.exe)', icon, re.I)
+                                    match = re.search(r'^\s*"?(.+?blender\.exe)', icon, re.IGNORECASE)
                                     if match:
                                         yield match.group(1)
                                 except OSError:
@@ -62,7 +62,7 @@ def windows_registry():
             kind = winreg.QueryValueEx(key, None)[0]
         with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, kind + r"\shell\open\command") as key:
             command = str(winreg.QueryValueEx(key, None)[0])
-        match = re.search(r'^\s*"?(.+?blender\.exe)', command, re.I)
+        match = re.search(r'^\s*"?(.+?blender\.exe)', command, re.IGNORECASE)
         if match:
             yield match.group(1)
     except OSError:
@@ -115,17 +115,25 @@ def discover_blender():
 
 def select_blender():
     # Only needed on the first run of an unregistered portable installation.
-    value = ""
     try:
         import tkinter as tk
         from tkinter import filedialog
-        window = tk.Tk()
-        window.withdraw()
+    except ImportError:
+        tk = None
+    value = None
+    if tk is not None:
         try:
-            value = filedialog.askopenfilename(title="请选择 Blender 程序", filetypes=[("Blender", EXE), ("所有文件", "*")])
-        finally:
-            window.destroy()
-    except Exception:
+            window = tk.Tk()
+            try:
+                window.withdraw()
+                value = filedialog.askopenfilename(
+                    title="请选择 Blender 程序", filetypes=[("Blender", EXE), ("所有文件", "*")]
+                )
+            finally:
+                window.destroy()
+        except (tk.TclError, RuntimeError, OSError):
+            value = None
+    if value is None:
         value = input("未自动检测到 Blender，请输入 Blender 程序路径：").strip()
     found = executable(value)
     if found is None:
@@ -182,8 +190,11 @@ def launch(script, argument_sets):
     for script_args in argument_sets:
         print(f"运行：{script} {' '.join(script_args)}", flush=True)
         # No shell: paths containing spaces or non-ASCII characters remain intact.
-        result = subprocess.run([str(blender), "-b", "--factory-startup", "--python-exit-code", "1", "-P",
-                                 str(script), "--", *script_args], cwd=script.parent)
+        command = [
+            str(blender), "-b", "--factory-startup", "--python-exit-code", "1",
+            "-P", str(script), "--", *script_args,
+        ]
+        result = subprocess.run(command, cwd=script.parent, check=False)
         if result.returncode:
             return result.returncode
     if script.parent.is_relative_to(ROOT):
@@ -194,7 +205,10 @@ def launch(script, argument_sets):
     return 0
 
 
-def launch_artwork(script, args, defaults):
+def launch_artwork(script, args, defaults=None):
+    """Direct builds produce both exhibit variants unless given explicit options."""
+    if defaults is None:
+        defaults = [["--build-only"], ["--build-only", "--restored"]]
     args = list(args)
     if args[:1] == ["--"]:
         args = args[1:]

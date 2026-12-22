@@ -3,37 +3,39 @@ Nonfunctional artistic digital exhibit of a Shang ritual bronze.
 Arbitrary exhibition units; no physical scale, manufacturing or attachment
 engineering. All forms, ornament and materials are script-generated.
 """
-from pathlib import Path
-from math import pi, sin, cos
+
 import sys
+from math import pi, sin, cos
+from pathlib import Path
+
+# 直接运行时由仓库入口启动 Blender，在 Blender 内继续构建。
+MODEL_DIR = Path(__file__).resolve().parent
+PROJECT = next((p for p in MODEL_DIR.parents if (p / "run.py").is_file()), None)
+if PROJECT is None:
+    raise SystemExit("请保留 WorldForge 仓库目录及根目录的 run.py。")
+sys.path.insert(0, str(PROJECT))
+
 try:
     import bpy
 except ModuleNotFoundError as exc:
     if exc.name != "bpy":
         raise
-    # Allow this visual artwork script to be run directly by standard Python.
-    import runpy
-    launcher = next((p / "run.py" for p in Path(__file__).resolve().parents
-                     if (p / "run.py").is_file()), None)
-    if launcher is None:
-        raise SystemExit("请保留 WorldForge 仓库目录，或直接使用 Blender 运行。")
-    launch_artwork = runpy.run_path(str(launcher))["launch_artwork"]
-    raise SystemExit(launch_artwork(__file__, sys.argv[1:],
-                                   [["--build-only"], ["--build-only", "--restored"]]))
-from mathutils import Vector
+    from run import launch_artwork
+
+    raise SystemExit(launch_artwork(__file__, sys.argv[1:]))
+
 import bmesh
 import numpy as np
+from mathutils import Vector
 
-ROOT = Path(__file__).resolve().parent
-PROJECT = next((p for p in ROOT.parents if (p / "run.py").is_file()), ROOT)
-OUT = PROJECT / "output" / ROOT.relative_to(PROJECT)
-sys.path.insert(0, str(PROJECT / "shared"))
-from exhibit import configure_preview, save_exhibit, studio_world
+from shared.blender.exhibit import configure_preview, save_exhibit, studio_world
 
+OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
-RESTORED = '--restored' in sys.argv
-PREVIEW = '--preview' in sys.argv
-STEM = '亚丑钺-复原版' if RESTORED else '亚丑钺-现存版'
+RESTORED = "--restored" in sys.argv
+PREVIEW = "--preview" in sys.argv
+STEM = f"{MODEL_DIR.name}-{'复原版' if RESTORED else '现存版'}"
+
 bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
 for m in list(bpy.data.materials): bpy.data.materials.remove(m)
 for im in list(bpy.data.images):

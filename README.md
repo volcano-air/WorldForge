@@ -11,6 +11,10 @@ WorldForge/
 ├── models/      # 独立模型与场景
 ├── demos/       # 交互作品与模拟应用
 ├── shared/      # 共用素材、组件与工具
+│   └── blender/
+│       ├── exhibit.py   # 展品预览、摄影环境和保存
+│       ├── bronze.py    # 礼器的青铜材质与锈蚀
+│       └── relief.py    # 礼器的浮雕截面与纹饰路径
 ├── scripts/     # 辅助脚本
 ├── output/      # 本地生成文件（运行后创建，不入 Git）
 ├── run.py       # 可选的 Blender 启动入口
@@ -29,7 +33,13 @@ WorldForge/
 
 启动器会从 PATH、Windows 安装记录和常见安装目录查找 Blender。自定义或便携安装未被检测到时，可在文件选择窗口选一次 Blender 程序，之后会记住路径。也可以通过环境变量 `BLENDER_EXE` 指定程序。生成文件统一放在根目录 `output/` 下，按源码类别和作品名称组织，例如 `output/models/兵器馆/亚丑钺/`。该目录自动创建，不提交 Git。可用选项以各作品说明为准。
 
-青铜藏品的生成脚本会调用 `shared/exhibit.py` 配置预览、摄影环境和保存方式，鼎和觥还共用 `shared/ritual_bronze.py` 的材质与浮雕生成逻辑。运行脚本时请保留仓库目录结构。生成的 `.blend` 可以单独打开。
+### Blender 作品的代码分工
+
+- 调整某件藏品的造型、纹饰布局、灯位或取景，编辑该作品目录下的 `build.py`。
+- 调整四件藏品共用的预览、环境光或保存逻辑，编辑 `shared/blender/exhibit.py`。
+- 鼎和觥共用 `bronze.py` 的材质和 `relief.py` 的浮雕算法。剑和钺在各自的生成脚本中定义材质和纹饰。
+
+运行脚本时请保留仓库目录结构。生成的 `.blend` 可以单独打开。
 
 打开工程后，材质预览使用随视角旋转的 `studio.exr`，关闭 World Space Lighting。F12 使用独立的场景灯和相机。同一件藏品的两版使用相同的照明和构图。打开时若沿用了上一个工程的视图，可在 Blender 的「文件 → 打开」中启用「加载界面」（Load UI）后重新打开。
 
