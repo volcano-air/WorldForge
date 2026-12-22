@@ -405,15 +405,14 @@ def aim(ob,target):
 def area(name,pos,energy,color,size,size_y):
     data=bpy.data.lights.new(name,"AREA");data.energy=energy;data.shape="RECTANGLE";data.size=size;data.size_y=size_y;data.color=color
     ob=bpy.data.objects.new(name,data);scene.collection.objects.link(ob);ob.location=pos;aim(ob,(0,0,.17))
-area("主柔光",(-.8,-1.12,1.24),38,(1,.95,.89),1.04,.80)
-area("补柔光",(.94,-.48,.74),36,(.90,.95,1),.96,.92)
-area("背侧轮廓光",(.40,.96,1.06),32,(1,.97,.92),1.0,.72)
-area("顶部柔光",(-.12,.04,1.4),7,(1,.98,.95),.92,.56)
-area("视线柔和补光",(-.43,-1.05,.42),12,(1,.98,.95),1.02,.74)
+area("镜头侧主柔光",(-.64,-1.27,.315),31,(1,.96,.91),1.65,1.30)
+area("侧面补光",(.94,-.48,.39),15,(.90,.95,1),.96,.92)
+area("背侧轮廓光",(.40,.96,.92),18,(1,.97,.92),1.0,.72)
+area("顶部柔光",(-.12,.04,1.4),3,(1,.98,.95),.92,.56)
 studio_world(scene, strength=.85)
 data=bpy.data.cameras.new("展品相机");cam=bpy.data.objects.new("展品相机",data);scene.collection.objects.link(cam)
 cam.location=(-.46,-1.20,.46);aim(cam,(0,0,.175));cam.data.type="ORTHO";cam.data.ortho_scale=.56;scene.camera=cam
 scene.render.engine="CYCLES";scene.cycles.device="CPU";scene.cycles.samples=56 if PREVIEW else 160;scene.cycles.use_denoising=not PREVIEW
 scene.render.resolution_x=1450 if PREVIEW else 2400;scene.render.resolution_y=1450 if PREVIEW else 2400
-configure_preview(scene, cam, (0, 0, .175), distance=.54, strength=3.55, rotation=1.22)
+configure_preview(scene, cam, (0, 0, .175), distance=.54, strength=1.35, rotation=1.22)
 save_exhibit(scene, OUT / STEM, build_only="--build-only" in sys.argv)

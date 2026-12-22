@@ -577,10 +577,11 @@ def area(name,pos,energy,color,size,ysize=None,target=(0,0,0)):
     if ysize: ob.data.size_y=ysize
     aim(ob,target)
     return ob
-area("Large warm museum softbox",(-1.8,-3.4,5.2),670,(1,.93,.83),5.0,2.2)
-area("Cool rim strip",(0,3.2,2.2),460,(.76,.87,1),6.0,1.2)
-area("Fill on bronze",(3.5,-1.1,2.7),170,(1,.93,.84),3.0)
-area("Long top reflection",(0,.4,6.5),180,(1,.98,.94),6.3,1.0)
+area("Camera-side softbox",(-.65,-2.2,5.8),365,(1,.96,.91),7.2,5.6,target=(-.15,0,.19))
+area("Cool rim strip",(0,3.2,2.2),265,(.76,.87,1),6.0,1.2)
+area("Fill on bronze",(3.5,-1.1,2.7),110,(1,.93,.84),3.0)
+area("Long top reflection",(0,.4,6.5),106,(1,.98,.94),6.3,1.0)
+area("Rear softbox",(0,-1.2,-4.6),135,(1,.97,.92),6.5,4.0)
 # Both visual variants use the same fixed studio lighting.
 studio_world(scene, strength=.74)
 bpy.ops.object.camera_add(location=(.1,-3.45,8.5))
@@ -592,5 +593,5 @@ scene.cycles.use_denoising=not PREVIEW
 scene.render.resolution_x=(2400 if RESTORED else 1800) if PREVIEW else 2800
 scene.render.resolution_y=(1200 if RESTORED else 900) if PREVIEW else 1400
 
-configure_preview(scene, cam, (-.15, 0, .19), distance=4.85, strength=2.55, rotation=.18)
+configure_preview(scene, cam, (-.15, 0, .19), distance=4.85, strength=1.2, rotation=.18)
 save_exhibit(scene, OUT / STEM, build_only="--build-only" in sys.argv)

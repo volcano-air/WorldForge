@@ -333,10 +333,10 @@ def area(name,pos,energy,color,size,ysize=None):
     o.data.shape='RECTANGLE' if ysize else 'DISK';o.data.size=size
     if ysize:o.data.size_y=ysize
     aim(o,(0,0,0));return o
-area('Large warm studio softbox',(-3.4,3.6,6),642,(1,.94,.85),5.0,3.0)
-area('Cool rim strip',(3.5,2.1,3.3),530,(.80,.89,1),4.4,1.6)
-area('Soft front fill',(0,-4.0,5.7),232,(1,.96,.90),4.2,2.0)
-area('Top reflection',(-.65,1.35,7.5),112,(1,.98,.94),5.5,1.2)
+area('Camera-side softbox',(-1.55,-.15,7.1),270,(1,.96,.91),7.8,6.4)
+area('Cool rim strip',(3.5,2.1,3.3),345,(.80,.89,1),4.4,1.6)
+area('Soft front fill',(-3.8,-3.0,4.5),215,(1,.96,.90),4.2,2.0)
+area('Rear softbox',(.5,1.1,-5.0),105,(1,.98,.94),5.5,4.0)
 studio_world(scene, strength=.72)
 bpy.ops.object.camera_add(location=(.00,-.80,8.5))
 cam=bpy.context.object;cam.name='Neutral object overview';cam.data.type='ORTHO';cam.data.ortho_scale=4.45;aim(cam,(0,-.01,0));scene.camera=cam
@@ -344,5 +344,5 @@ scene.render.engine='CYCLES';scene.cycles.device='CPU';scene.cycles.samples=(100
 scene.cycles.use_denoising=not PREVIEW
 scene.render.resolution_x=1450 if PREVIEW else 2400;scene.render.resolution_y=1450 if PREVIEW else 2400
 
-configure_preview(scene, cam, (0, -.01, 0), distance=5.35, strength=3.35, rotation=1.12)
+configure_preview(scene, cam, (0, -.01, 0), distance=5.35, strength=1.65, rotation=1.12)
 save_exhibit(scene, OUT / STEM, build_only="--build-only" in sys.argv)

@@ -4,7 +4,7 @@ import bpy
 
 
 def configure_preview(scene, camera, center, *, distance, strength, rotation):
-    """Set up an orbitable material preview, independent of the photography rig."""
+    """Preview the camera-side softbox with view-relative studio reflections."""
     eevee = getattr(scene, "eevee", None)
     if hasattr(eevee, "taa_samples"):
         eevee.taa_samples = 64
@@ -25,10 +25,9 @@ def configure_preview(scene, camera, center, *, distance, strength, rotation):
             view.view_perspective = "ORTHO"
             shading = space.shading
             shading.type = "MATERIAL"
-            shading.use_scene_lights = False
+            shading.use_scene_lights = True
             shading.use_scene_world = False
-            # The studio softboxes occupy only a small part of the sphere.
-            # Aim them at each exhibit's broad faces in view space.
+            # The studio HDRI follows the view and fills the fixed lights' shadows.
             if "studio.exr" in environments:
                 shading.studio_light = "studio.exr"
                 shading.studiolight_rotate_z = rotation
