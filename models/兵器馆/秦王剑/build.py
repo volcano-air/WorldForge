@@ -38,7 +38,7 @@ shade = g.finish('金影', '876338', 'c6a061', .96, .28, detail_scale=33)
 
 def silhouette(t):
     end = max(0, (t - .82) / .18)
-    return -.06 + 7.92 * t, 0, .263 * (1 - .22*t) * sqrt(1 - .992*end**1.3)
+    return -.06 + 7.92 * t, 0, .263 * (1 - .22*t) * sqrt(max(0, 1 - end**1.3))
 
 
 g.panel(body, '长剑 · 流金', silhouette, [

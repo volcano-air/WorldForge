@@ -43,10 +43,10 @@ def silhouette(t):
     x = 7.65*t-.15
     end = max(0, (t-.76)/.24)
     y = .12*t+.54*t**3+.32*end**2
-    return x, y, (.414-.12*t+.051*sin(2*pi*t))*sqrt(1-.997*end**1.5)
+    return x, y, (.414-.12*t+.051*sin(2*pi*t))*sqrt(max(0, 1-end**1.5))
 
 
-g.panel(body,'暮霞',silhouette,[(-1,-.61,steel),(-.61,-.577,gold),
+cloud_surface = g.panel(body,'暮霞',silhouette,[(-1,-.61,steel),(-.61,-.577,gold),
         (-.577,0,plum),(0,.49,dusk),(.49,.52,copper),(.52,.8,plum),
         (.8,.862,bright),(.862,1,night)],gloss=.102)
 
@@ -58,7 +58,8 @@ def ring(col, x, y, z, radius, thickness, mat, name):
 
 def setting():
     g.profile(hilt,'玄玉 · 弧', [(-2.492,.202),(-2.32,.224),(-2.14,.194),
-              (-1.8,.168),(-1.37,.177),(-1.02,.193),(-.67,.244),(-.27,.256)],black)
+              (-1.8,.168),(-1.37,.177),(-1.02,.193),(-.67,.244),(-.30,.256),
+              (-.27,.252),(-.245,.237),(-.226,.209),(-.213,.15)],black)
     for x, width, r in ((-2.276,.225,.239),(-1.792,.072,.189),(-1.133,.106,.209),(-.79,.206,.255)):
         g.band(hilt,'玄玉 · 套色',x,width,r,r,copper)
         g.band(hilt,'玄玉 · 绛',x,width*.62,r+.006,r+.006,wine)
@@ -91,6 +92,10 @@ def setting():
         g.lines(hilt,'日轮 · 十二芒',[rays],.016,gold,quality=3)
         g.bead(hilt,'日轮 · 星',(x+.313*cos(a),.313*sin(a),.072),(.022,.022,.019),ruby)
 
+    # Seat the open halo on a bronze backplate spanning the gap beneath the wings.
+    g.plate(hilt,'影轮 · 承盘',oval(-.045,0,.507,.507,96)[:-1],.074,.236,copper,.029)
+    g.plate(hilt,'影轮 · 内座',oval(-.045,0,.452,.452,96)[:-1],.149,.096,copper,.018)
+    ring(hilt,-.045,0,-.162,.459,.012,gold,'影轮 · 背缘')
     ring(hilt,-.045,0,.047,.513,.063,copper,'影轮')
     ring(hilt,-.045,0,.092,.543,.021,gold,'外辉')
     ring(hilt,-.045,0,.105,.487,.018,bright,'内辉')
@@ -177,6 +182,7 @@ def magpie():
         path = bez((.19,0),(-.282,y*.05),(-.51,y*.55),(-1.462+.232*abs(s),y),n=46)
         feather(bird,'长尾 · 流光',path,.411-.02*abs(s),.089,-.156,
                 (wine,ruby,night,ruby,wine)[i],trim=bright)
+    g.bead(bird,'赤鹊 · 腹',(.055,0,.228),(.313,.148,.132),wine)
     g.bead(bird,'赤鹊 · 身',(.055,0,.386),(.406,.196,.109),wine)
     for j in (-1,1):
         for i in range(4):
@@ -206,9 +212,7 @@ magpie()
 def cloud_trail():
     # Painted cloud curls echo the outstretched feathers.
     def mark(x,v,h):
-        t = (x+.15)/7.65
-        _, y, w = silhouette(t)
-        return x,y+v*w,.131+.102*(-.76*abs(v)+.036)+h
+        return cloud_surface((x+.15)/7.65, v, h)
 
     curls = g.relief(body,'云 · 金丝',gold)
     sparks = g.relief(body,'云 · 赤霞',ruby)

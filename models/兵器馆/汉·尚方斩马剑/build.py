@@ -45,7 +45,7 @@ silver = g.finish('秋水 · 雪', 'c1cdd2', 'f9ffff', .98, .182, detail_scale=4
 
 def drawing(t):
     cap = max(0, (t - .87) / .13)
-    return -.043 + 8.22*t, 0, .305*(1-.155*t) * sqrt(1-.996*cap**1.18)
+    return -.043 + 8.22*t, 0, .305*(1-.155*t) * sqrt(max(0, 1-cap**1.18))
 
 
 g.panel(body, '秋水', drawing, [

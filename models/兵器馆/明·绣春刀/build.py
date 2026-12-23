@@ -53,7 +53,7 @@ def drawing(t):
     x = 7.95*t-.08
     bloom = max(0, (t-.825)/.175)
     w = .291*(1-.09*t)
-    return x, arc(x)+.23*bloom**2, w*sqrt(1-.996*bloom**1.8)
+    return x, arc(x)+.23*bloom**2, w*sqrt(max(0, 1-bloom**1.8))
 
 
 g.panel(body, '春水 · 弧光', drawing, [

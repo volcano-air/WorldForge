@@ -214,24 +214,58 @@ def bead(col, name, center, radii, mat, sides=32):
 
 
 def panel(col, name, drawing, bands, *, gloss=.075):
-    """Paint a silhouette with separate open reflection ribbons on both sides.
+    """Sweep one closed display surface and return its front relief mapper."""
+    def height(a, s):
+        return gloss * (1 - .76 * abs(a) + .035 * sin(pi * s)) + .028
 
-    drawing(t) gives screen x, centre y and half-width. No joining wall,
-    internal geometry or physical edge. Adjacent bands may meet at a highlight.
-    """
-    for side in (1, -1):
-        for index, (lo, hi, mat) in enumerate(bands):
-            verts, faces = [], []
-            for i, t in enumerate(series(140)):
-                x, y, w = drawing(t)
-                for j, s in enumerate(series(5)):
-                    a = lo + (hi - lo) * s
-                    h = gloss * (1 - .76 * abs(a) + .035 * sin(pi * s)) + .028
-                    verts.append((x, y + a * w, side * h))
-                    if i and j:
-                        k = len(verts) - 1
-                        faces.append((k-7, k-1, k, k-6)[::side])
-            mesh(col, f'{name} · {side:+} / {index+1}', verts, faces, mat)
+    # Adjacent colours share vertices. Round both borders into the reverse face.
+    steps = 6
+    front, slots = [], []
+    for index, (lo, hi, _) in enumerate(bands):
+        for s in series(steps)[:-1]:
+            a = lo + (hi - lo) * s
+            front.append((a, height(a, s)))
+            slots.append(index)
+    front.append((1, height(1, 1)))
+    rim = [(1 + .035 * sin(pi*s), height(1, 1) * cos(pi*s))
+           for s in series(steps)[1:-1]]
+    section = (front + rim + [(a, -h) for a, h in reversed(front)]
+               + [(-a, -h) for a, h in rim])
+    materials = slots + [slots[-1]] * steps + slots[::-1] + [0] * steps
+
+    full_width = drawing(0)[2] * .65
+
+    def frame(t):
+        x, y, width = drawing(t)
+        r = min(1, width / full_width)
+        return x, y, width / 1.035, r * (1.5 - .5 * r * r)
+
+    # Sample more densely near the curved end. All bands meet at one vertex.
+    n = len(section)
+    verts, faces = [], [tuple(range(n))]
+    for i, u in enumerate(series(220)[:-1]):
+        x, y, w, scale = frame(1 - (1 - u)**2)
+        verts.extend((x, y + a*w, scale*h) for a, h in section)
+        if i:
+            for j in range(n):
+                p, q = (i-1)*n + j, (i-1)*n + (j+1) % n
+                faces.append((p, p+n, q+n, q))
+    tip = len(verts)
+    x, y, _ = drawing(1)
+    verts.append((x, y, 0))
+    faces.extend((tip-n+j, tip, tip-n+(j+1) % n) for j in range(n))
+    ob = mesh(col, name, verts, faces, bands[0][2])
+    for _, _, mat in bands[1:]:
+        ob.data.materials.append(mat)
+    ob.data.polygons.foreach_set('material_index', [0] + materials * (tip // n))
+    ob.data.polygons[0].use_smooth = False
+
+    def surface(t, a, lift):
+        x, y, w, scale = frame(t)
+        lo, hi, _ = next(band for band in bands if band[0] <= a <= band[1])
+        return x, y + a*w, scale * height(a, (a-lo)/(hi-lo)) + lift
+
+    return surface
 
 
 def tassel(col, anchor, end, silk, accent, gilt, *, length=1.25, width=.112):
