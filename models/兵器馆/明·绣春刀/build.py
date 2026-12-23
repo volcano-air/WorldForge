@@ -24,10 +24,10 @@ hilt = g.group('二 · 莲华')
 case = g.group('三 · 绀地菱花')
 cord = g.group('四 · 秋香结')
 
-gold = g.finish('暖金 · 珠缘', 'ad692a', 'ffde88', .95, .235, grain=(.34, 1, 1))
-gilt = g.finish('浅金 · 枝叶', 'd9a356', 'fff0ad', .94, .263, scale=7)
-bronze = g.finish('赤金 · 地', '70401b', 'db9843', .91, .32, scale=20)
-black = g.finish('乌金 · 发蓝', '0c131e', '334054', .82, .32, scale=15)
+gold = g.finish('暖金 · 珠缘', 'ad692a', 'ffde88', .95, .235, detail_scale=87)
+gilt = g.finish('浅金 · 枝叶', 'd9a356', 'fff0ad', .94, .263, scale=7, detail_scale=87)
+bronze = g.finish('赤金 · 地', '70401b', 'db9843', .91, .32, scale=20, detail_scale=78)
+black = g.finish('乌金 · 发蓝', '0c131e', '334054', .82, .32, scale=15, detail_scale=64)
 blue = g.finish('绀青 · 锦地', '041536', '1f4969', .13, .50, silk=.095, scale=21,
                 grain=(.28,1,1),bump=.26)
 navy = g.finish('绀青 · 底纬', '07162b', '163751', .18, .53, silk=.086, scale=31,
@@ -36,10 +36,13 @@ thread = g.finish('绀青 · 经', '18335a', '4680a3', .32, .40, silk=.09)
 cyan = g.finish('靛青 · 纬', '0d2138', '1d4774', .17, .43, silk=.08)
 tawny = g.finish('秋香 · 丝', '87501c', 'daa241', .11, .41, silk=.16)
 amber = g.finish('杏黄 · 丝', 'c67e35', 'ffc564', .15, .41, silk=.14)
-red = g.finish('红宝 · 胭脂', '660611', 'c32729', .31, .195, coat=.39)
-light = g.finish('春水 · 皓', 'a7b3c1', 'f5f5f3', .965, .20, grain=(.017, 1, 1))
-steel = g.finish('春水 · 澄', '8592a0', 'c9d2da', .96, .25, grain=(.024, 1, 1))
-blueing = g.finish('春水 · 碧', '334054', '707e98', .96, .265, grain=(.036, 1, 1))
+red = g.finish('红宝 · 胭脂', '660611', 'c32729', .31, .195, coat=.39, detail_scale=76)
+light = g.finish('春水 · 皓', 'a7b3c1', 'f5f5f3', .965, .20,
+                 detail_scale=46, detail_spread=.036, bump=.05)
+steel = g.finish('春水 · 澄', '8592a0', 'c9d2da', .96, .25,
+                 detail_scale=46, detail_spread=.036, bump=.05)
+blueing = g.finish('春水 · 碧', '334054', '707e98', .96, .265,
+                   detail_scale=46, detail_spread=.036, bump=.05)
 
 
 def arc(x):

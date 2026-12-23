@@ -25,21 +25,22 @@ case = g.group('三 · 云气漆衣')
 clasp = g.group('四 · 蟠螭剑璏')
 cord = g.group('五 · 青绶')
 
-jade = g.finish('白玉 · 烟絮', '82a99b', 'fff4cd', .06, .29, scale=5,
+jade = g.finish('白玉 · 烟絮', '82a99b', 'fff4cd', .06, .29, scale=5, detail_scale=24,
                 translucence=.18, coat=.19, bump=.035)
-cream = g.finish('白玉 · 乳光', 'abc9b1', 'fff9de', .04, .26, scale=11,
+cream = g.finish('白玉 · 乳光', 'abc9b1', 'fff9de', .04, .26, scale=11, detail_scale=45,
                  translucence=.16, coat=.23, bump=.028)
-shadow = g.finish('玉阴 · 浅碧', '243f35', '7d9984', .24, .34, scale=12)
-brass = g.finish('金 · 茶影', '78502b', 'dfaa58', .95, .28, grain=(.3, 1, 1))
-gold = g.finish('金 · 束光', 'b5823c', 'fee3a7', .96, .225, grain=(.12, 1, 1))
+shadow = g.finish('玉阴 · 浅碧', '243f35', '7d9984', .24, .34, scale=12, detail_scale=57)
+brass = g.finish('金 · 茶影', '78502b', 'dfaa58', .95, .28, detail_scale=73)
+gold = g.finish('金 · 束光', 'b5823c', 'fee3a7', .96, .225, detail_scale=86)
 night = g.finish('乌漆', '090f13', '302528', .18, .34, coat=.12)
 red = g.finish('漆 · 朱砂', '6c1814', 'ce371e', .23, .34, coat=.16, scale=3.5)
-ink = g.finish('漆 · 黑云', '1d0b09', '421308', .16, .35, coat=.08)
+ink = g.finish('漆 · 黑云', '1d0b09', '421308', .16, .35, coat=.08, detail_scale=66)
 silk = g.finish('苍丝', '032528', '1b645f', .12, .42, silk=.14)
 thread = g.finish('柳丝', '435f50', '97b993', .16, .40, silk=.12)
-steel = g.finish('秋水 · 清光', '9cacbb', 'e0e9ed', .95, .232, grain=(.015, 1, 1))
-blue = g.finish('秋水 · 远山', '485976', '879aa9', .96, .267, grain=(.035, 1, 1))
-silver = g.finish('秋水 · 雪', 'c1cdd2', 'f9ffff', .98, .182, grain=(.038, 1, 1))
+steel = g.finish('秋水 · 清光', '9cacbb', 'e0e9ed', .95, .232,
+                 detail_scale=42, detail_spread=.036, bump=.05)
+blue = g.finish('秋水 · 远山', '485976', '879aa9', .96, .267, detail_scale=42)
+silver = g.finish('秋水 · 雪', 'c1cdd2', 'f9ffff', .98, .182, detail_scale=42)
 
 
 def drawing(t):

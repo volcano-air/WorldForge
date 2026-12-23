@@ -24,16 +24,16 @@ handle = g.group('二 · 双夔与玄纑')
 case = g.group('三 · 玄漆剑衣')
 cord = g.group('四 · 绛绦')
 
-gold = g.finish('赤金 · 细纹', 'a05e21', 'fcd785', .94, .25, grain=(.17, 1, 1))
-pale = g.finish('浅金 · 高光', 'c39653', 'ffe1a0', .97, .21)
-bronze = g.finish('铜 · 玄地', '271b14', '634226', .85, .34)
+gold = g.finish('赤金 · 细纹', 'a05e21', 'fcd785', .94, .25, detail_scale=79)
+pale = g.finish('浅金 · 高光', 'c39653', 'ffe1a0', .97, .21, detail_scale=79)
+bronze = g.finish('铜 · 玄地', '271b14', '634226', .85, .34, detail_scale=68)
 black = g.finish('玄漆 · 浮云', '090d13', '282426', .26, .35, scale=4, coat=.09)
-red = g.finish('朱漆 · 朱线', '631214', 'c22f1d', .24, .29, coat=.25)
-stone = g.finish('松石 · 青碧', '063635', '61bcab', .19, .28, scale=18, coat=.24)
+red = g.finish('朱漆 · 朱线', '631214', 'c22f1d', .24, .29, coat=.25, detail_scale=76)
+stone = g.finish('松石 · 青碧', '063635', '61bcab', .19, .28, scale=18, coat=.24, detail_scale=67)
 silk = g.finish('绛丝', '520812', 'aa1913', .12, .42, silk=.18)
 thread = g.finish('玄纑', '100e0d', '342926', .14, .47, silk=.09)
-sun = g.finish('金辉', 'bf9755', 'e8ce8a', .94, .24, grain=(.012, 1, 1))
-shade = g.finish('金影', '876338', 'c6a061', .96, .28, grain=(.018, 1, 1))
+sun = g.finish('金辉', 'bf9755', 'e8ce8a', .94, .24, detail_scale=33)
+shade = g.finish('金影', '876338', 'c6a061', .96, .28, detail_scale=33)
 
 
 def silhouette(t):

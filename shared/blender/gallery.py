@@ -25,9 +25,9 @@ def rgb(hex_color):
     return tuple(linear(hex_color[j:j + 2]) for j in (0, 2, 4)) + (1,)
 
 
-def finish(name, low, high, metallic, roughness, *, scale=9, grain=(1, 1, 1),
-           bump=.10, coat=0, silk=0, translucence=0):
-    """Broad colour clouds, independent fine roughness and directional microtexture."""
+def finish(name, low, high, metallic, roughness, *, scale=9, detail_scale=None, grain=None,
+           detail_spread=.088, bump=.10, coat=0, silk=0, translucence=0):
+    """Layer fine, non-directional detail on polished surfaces. Reserve grain for cloth."""
     mat = bpy.data.materials.new(name)
     mat.diffuse_color = rgb(high)
     if bpy.app.version < (5, 0, 0) or mat.node_tree is None:
@@ -47,35 +47,54 @@ def finish(name, low, high, metallic, roughness, *, scale=9, grain=(1, 1, 1),
                        ('Coat Roughness', .20), ('Sheen Weight', silk),
                        ('Subsurface Weight', translucence), ('Subsurface Scale', .04)]:
         bsdf.inputs[key].default_value = value
-    coord = node('TexCoord', -1100, 300).outputs['Object']
-    stretch = node('VectorMath', -850, -140)
-    stretch.operation = 'MULTIPLY'
-    stretch.inputs[1].default_value = grain
-    link(coord, stretch.inputs[0])
+    coord = node('TexCoord', -1280, 300).outputs['Object']
 
-    def noise(vector, size, y, depth):
-        n = node('TexNoise', -600, y)
+    def noise(vector, size, y, depth, warp=0):
+        n = node('TexNoise', -880, y)
         link(vector, n.inputs['Vector'])
         n.inputs['Scale'].default_value = size
         n.inputs['Detail'].default_value = depth
         n.inputs['Roughness'].default_value = .62
+        n.inputs['Distortion'].default_value = warp
         return n.outputs['Fac']
 
-    cloud = noise(coord, scale, 350, 5)
+    cloud = noise(coord, scale, 620, 5)
+    if detail_scale is not None:
+        # Broad colour, irregular wisps and microscopic relief have different
+        # footprints. A shared, stretched noise field leaves long parallel streaks.
+        wisps = noise(coord, detail_scale, 180, 3.5, warp=.48)
+        tint = node('MixRGB', -510, 440)
+        tint.inputs[0].default_value = .32
+        link(cloud, tint.inputs[1])
+        link(wisps, tint.inputs[2])
+        cloud = tint.outputs[0]
+        reflection = noise(coord, 114, -250, 2, warp=.21)
+        grain_noise = noise(coord, 226, -680, 1.5)
+        spread, distance = detail_spread, .00125
+    else:
+        mapping = coord
+        if grain is not None:
+            stretch = node('VectorMath', -1090, -140)
+            stretch.operation = 'MULTIPLY'
+            stretch.inputs[1].default_value = grain
+            link(coord, stretch.inputs[0])
+            mapping = stretch.outputs[0]
+        reflection = grain_noise = noise(mapping, 135, -100, 2)
+        spread, distance = .115, .003
+
     ramp = node('ValToRGB', -230, 350)
     for stop, value, color in zip(ramp.color_ramp.elements, (.28, .72), (low, high)):
         stop.position, stop.color = value, rgb(color)
     link(cloud, ramp.inputs[0])
     link(ramp.outputs[0], bsdf.inputs['Base Color'])
-    grain_noise = noise(stretch.outputs[0], 135, -100, 2)
     gloss = node('MapRange', -200, -60)
-    gloss.inputs['To Min'].default_value = roughness - .115
-    gloss.inputs['To Max'].default_value = roughness + .115
-    link(grain_noise, gloss.inputs['Value'])
+    gloss.inputs['To Min'].default_value = roughness - spread
+    gloss.inputs['To Max'].default_value = roughness + spread
+    link(reflection, gloss.inputs['Value'])
     link(gloss.outputs[0], bsdf.inputs['Roughness'])
     surface = node('Bump', 0, -430)
     surface.inputs['Strength'].default_value = bump
-    surface.inputs['Distance'].default_value = .003
+    surface.inputs['Distance'].default_value = distance
     link(grain_noise, surface.inputs['Height'])
     link(surface.outputs[0], bsdf.inputs['Normal'])
     return mat
