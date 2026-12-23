@@ -37,7 +37,7 @@ import bmesh
 from mathutils import Vector
 
 from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
-from shared.blender.gallery import tapered_faces
+from shared.blender.gallery import polished_steel, radial_plate, tapered_faces
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -152,28 +152,7 @@ def _bump(n, l, h, strength, distance, prev=None):
 
 
 def _build_heavy_steel():
-    m, n, l, p = _new_mat("重钢 · 陌刀双刃", (0.54, 0.57, 0.63))
-    tc = n.new("ShaderNodeTexCoord")
-    ao = n.new("ShaderNodeAmbientOcclusion")
-    ao.samples = 8
-    ao.inputs["Distance"].default_value = 0.022
-    mp = n.new("ShaderNodeMapping")
-    mp.inputs["Scale"].default_value = (0.8, 1.0, 32.0)
-    l.new(tc.outputs["Object"], mp.inputs["Vector"])
-    grain = _noise(n, l, mp.outputs["Vector"], 34.0, 3.6, 0.55, dist=0.28)
-    polish = _noise(n, l, mp.outputs["Vector"], 90.0, 2.5, 0.50)
-    base = _ramp(n, l, grain, [(0.18, (0.45, 0.48, 0.54)), (0.52, (0.56, 0.59, 0.65)), (0.86, (0.67, 0.70, 0.76))])
-    ao_fac = _mr(n, l, ao.outputs["AO"], 0.15, 0.85, 0.48, 0.0, smooth=True)
-    l.new(_mix(n, l, ao_fac, base, (0.10, 0.11, 0.14)), p.inputs["Base Color"])
-    _set(p, "Metallic", 0.98)
-    _set(p, "Anisotropic", 0.56)
-    _set(p, "Coat Weight", 0.18)
-    _set(p, "Coat Roughness", 0.08)
-    l.new(_mr(n, l, polish, 0.2, 0.8, 0.09, 0.17), p.inputs["Roughness"])
-    norm = _bump(n, l, grain, 0.012, 0.00010)
-    norm = _bump(n, l, polish, 0.014, 0.00007, norm)
-    l.new(norm, p.inputs["Normal"])
-    return m
+    return polished_steel("重钢 · 陌刀双刃", "bac0c8", "cbd1da", .185)
 
 
 def _build_forged_iron():
@@ -404,19 +383,13 @@ def build_collar_and_guard():
             make_ellipsoid("吞口 · 暗铜铆钉", (0.052, side * 0.0132, sz), (0.0035, 0.0022, 0.0035), MAT_BRASS)
 
     # Heavy octagonal Tang infantry crossguard (`重铁厚格`, 12.6 cm tall × 3.2 cm thick, crisp chamfered forged iron!).
-    nr_g = 96
     prof = [(0.0, -0.0160), (0.86, -0.0156), (0.98, -0.0118), (1.0, -0.0062), (1.0, 0.0062), (0.98, 0.0118), (0.86, 0.0156), (0.0, 0.0160)]
-    gv, gf = [], []
-    for i in range(nr_g):
-        a = 2.0 * pi * i / nr_g
-        oct_r = 1.0 - 0.068 * (sin(4.0 * a) ** 2)
-        for rf, xo in prof:
-            gv.append((xo, 0.0272 * oct_r * rf * cos(a), 0.0628 * oct_r * rf * sin(a)))
-    for i in range(nr_g):
-        ni = (i + 1) % nr_g
-        for j in range(len(prof)):
-            nj = (j + 1) % len(prof)
-            gf.append((i * len(prof) + j, ni * len(prof) + j, ni * len(prof) + nj, i * len(prof) + nj))
+
+    def guard_point(a, rf, xo):
+        sc = 1 - .068 * sin(4 * a)**2
+        return xo, .0272 * sc * rf * cos(a), .0628 * sc * rf * sin(a)
+
+    gv, gf = radial_plate(prof, 128, guard_point)
     make_mesh("护格 · 重铁八角", gv, gf, MAT_IRON, smooth=True)
     for xo in (-0.0152, 0.0152):
         rim = [(xo, 0.0252 * (1.0 - 0.068 * sin(4 * 2 * pi * k / 64) ** 2) * cos(2 * pi * k / 64), 0.0582 * (1.0 - 0.068 * sin(4 * 2 * pi * k / 64) ** 2) * sin(2 * pi * k / 64)) for k in range(64)]

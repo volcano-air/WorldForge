@@ -36,7 +36,7 @@ import bmesh
 from mathutils import Vector
 
 from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
-from shared.blender.gallery import tapered_faces
+from shared.blender.gallery import polished_steel, radial_plate, signed, tapered_faces
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -152,31 +152,9 @@ def _bump(n, l, h, strength, distance, prev=None):
 
 
 def _build_steel():
-    m, n, l, p = _new_mat("盛唐百炼钢 · 切刃", (0.64, 0.68, 0.74) if RESTORED else (0.46, 0.48, 0.52))
-    tc = n.new("ShaderNodeTexCoord")
-    mp = n.new("ShaderNodeMapping")
-    mp.inputs["Scale"].default_value = (0.9, 1.0, 32.0)
-    l.new(tc.outputs["Object"], mp.inputs["Vector"])
-    grain = _noise(n, l, mp.outputs["Vector"], 36.0, 3.2, 0.54, dist=0.25)
-    age = _noise(n, l, tc.outputs["Object"], 22.0, 3.2, 0.58)
     if RESTORED:
-        c = _ramp(n, l, grain, [(0.2, (0.58, 0.62, 0.68)), (0.55, (0.70, 0.74, 0.80)), (0.88, (0.82, 0.85, 0.90))])
-        r_lo, r_hi = 0.06, 0.12
-        met = 0.99
-    else:
-        c = _ramp(n, l, grain, [(0.2, (0.36, 0.375, 0.40)), (0.55, (0.48, 0.50, 0.53)), (0.88, (0.60, 0.61, 0.63))])
-        tint = _ramp(n, l, age, [(0.2, (0.82, 0.78, 0.72)), (0.8, (1.0, 0.99, 0.96))])
-        c = _mix(n, l, 0.22, c, tint, "MULTIPLY")
-        r_lo, r_hi = 0.11, 0.20
-        met = 0.96
-    l.new(c, p.inputs["Base Color"])
-    _set(p, "Metallic", met)
-    _set(p, "Anisotropic", 0.56)
-    _set(p, "Coat Weight", 0.22 if RESTORED else 0.12)
-    _set(p, "Coat Roughness", 0.06 if RESTORED else 0.12)
-    l.new(_mr(n, l, grain, 0.2, 0.8, r_lo, r_hi), p.inputs["Roughness"])
-    l.new(_bump(n, l, grain, 0.010 if RESTORED else 0.018, 0.00006), p.inputs["Normal"])
-    return m
+        return polished_steel("盛唐百炼钢 · 切刃", "d4d8e1", "dfe3ea", .148)
+    return polished_steel("盛唐百炼钢 · 切刃", "aaabae", "bfc0c3", .213, aged=True)
 
 
 def _build_gilt_silver(gold_primary: bool = True):
@@ -222,10 +200,10 @@ def _build_rayskin():
     m, n, l, p = _new_mat(name, vp)
     tc = n.new("ShaderNodeTexCoord")
     vor = n.new("ShaderNodeTexVoronoi")
-    vor.inputs["Scale"].default_value = 390.0
-    vor.inputs["Randomness"].default_value = 0.82
+    vor.inputs["Scale"].default_value = 610.0
+    vor.inputs["Randomness"].default_value = 0.76
     l.new(tc.outputs["Object"], vor.inputs["Vector"])
-    pearls = _mr(n, l, vor.outputs["Distance"], 0.0, 0.48, 1.0, 0.0, smooth=True)
+    pearls = _mr(n, l, vor.outputs["Distance"], 0.0, 0.56, 1.0, 0.0, smooth=True)
     cloud = _noise(n, l, tc.outputs["Object"], 36.0, 3.0, 0.58)
     if RESTORED:
         c = _mix(n, l, pearls, (0.60, 0.57, 0.50), (0.89, 0.86, 0.79))
@@ -241,7 +219,9 @@ def _build_rayskin():
     _set(p, "Coat Weight", 0.26)
     _set(p, "Coat Roughness", 0.22)
     l.new(_mr(n, l, pearls, 0.0, 1.0, r_hi, r_lo), p.inputs["Roughness"])
-    l.new(_bump(n, l, pearls, 0.58, 0.00055), p.inputs["Normal"])
+    pores = _noise(n, l, tc.outputs["Object"], 1850, 2, .50)
+    relief = _bump(n, l, pearls, .36, .00032)
+    l.new(_bump(n, l, pores, .065, .00005, relief), p.inputs["Normal"])
     return m
 
 
@@ -400,7 +380,7 @@ def make_bezel_jewel(name, center, normal_y, mat_jewel, rx=0.0036, rz=0.0036):
     """Raised double-stepped gilt bezel housing a glossy high-dome cabochon glass/crystal jewel."""
     cx, cy, cz = center
     bpy.ops.mesh.primitive_torus_add(
-        major_segments=26, minor_segments=12, major_radius=rx * 1.04, minor_radius=0.00088,
+        major_segments=48, minor_segments=16, major_radius=rx * 1.04, minor_radius=0.00088,
         location=(cx, cy + normal_y * 0.00055, cz), rotation=(pi / 2.0, 0.0, 0.0),
     )
     bz = bpy.context.object
@@ -410,7 +390,7 @@ def make_bezel_jewel(name, center, normal_y, mat_jewel, rx=0.0036, rz=0.0036):
     for poly in bz.data.polygons:
         poly.use_smooth = True
     _attach(bz)
-    make_ellipsoid(name, (cx, cy + normal_y * 0.00105, cz), (rx * 0.96, 0.0029, rz * 0.96), mat_jewel, segs=22, rings=14)
+    make_ellipsoid(name, (cx, cy + normal_y * 0.00105, cz), (rx * 0.96, 0.0029, rz * 0.96), mat_jewel, segs=40, rings=24)
 
 
 # ---------------------------------------------------------------------------
@@ -436,6 +416,17 @@ def blade_half_w(u: float) -> float:
 def blade_half_thick(u: float) -> float:
     keys = [0.0040, 0.0036, 0.0032, 0.0029, 0.0026, 0.0023, 0.0021, 0.0018, 0.0015, 0.0011, 0.00008]
     return catmull(keys, u)
+
+
+def gilt_mount(name, vertices, faces, mat):
+    """Keep reflections on the end caps separate from the curved sides."""
+    ob = make_mesh(name, vertices, faces, mat, smooth=True)
+    for face in ob.data.polygons[-2:]:
+        face.use_smooth = False
+    edge = ob.modifiers.new("金属边缘柔光", "BEVEL")
+    edge.width, edge.segments = .00028, 3
+    edge.harden_normals = True
+    return ob
 
 
 def build_blade():
@@ -472,7 +463,7 @@ def build_blade():
     # Silver-gilt collar (habaki / `吞口鎺`) hugging blade root snugly.
     def _collar_box(x0, x1, hz0, hy0, hz1, hy1, mat, name):
         vv, ff = [], []
-        nr_c = 40
+        nr_c = 80
         for i in range(2):
             t = float(i)
             x = x0 + (x1 - x0) * t
@@ -485,7 +476,7 @@ def build_blade():
             k = (j + 1) % nr_c
             ff.append((j, nr_c + j, nr_c + k, k))
         ff.extend([tuple(reversed(range(nr_c))), tuple(range(nr_c, 2 * nr_c))])
-        return make_mesh(name, vv, ff, mat, smooth=True)
+        return gilt_mount(name, vv, ff, mat)
 
     _collar_box(0.002, 0.036, 0.0202, 0.0068, 0.0185, 0.0056, MAT_GILT, "刀挡 · 银底鎏金")
     _collar_box(0.002, 0.008, 0.0212, 0.0076, 0.0208, 0.0073, MAT_SILVER, "刀挡 · 银垫圈")
@@ -543,83 +534,78 @@ def _tang_scroll_paths(x0, x1, z_lo, z_hi, y_fn, side, waves=3, counter_phase=Fa
 def build_hilt_and_guard():
     """Compact scalloped Tang guard (`小镡`), white rayskin grip (`白鲛鱼皮`), & inlaid pommel cap."""
     # Compact thick oval Tang guard (no huge Ming/Qing disc!).
-    nr, n_p = 64, 6
     prof = [(0.0, -0.0050), (0.86, -0.0046), (1.0, -0.0022), (1.0, 0.0022), (0.86, 0.0046), (0.0, 0.0050)]
-    verts, faces = [], []
-    for i in range(nr):
-        a = 2.0 * pi * i / nr
-        sc = 1.0 + 0.045 * cos(6.0 * a)  # subtle 6-lobe Tang floral silhouette
-        for rf, xo in prof:
-            verts.append((xo, 0.0205 * sc * rf * cos(a), 0.0315 * sc * rf * sin(a)))
-    for i in range(nr):
-        ni = (i + 1) % nr
-        for j in range(n_p):
-            nj = (j + 1) % n_p
-            faces.append((i * n_p + j, ni * n_p + j, ni * n_p + nj, i * n_p + nj))
+
+    def guard_point(a, rf, xo):
+        sc = 1 + .045 * cos(6 * a)
+        return xo, .0205 * sc * rf * cos(a), .0315 * sc * rf * sin(a)
+
+    verts, faces = radial_plate(prof, 120, guard_point)
     make_mesh("小镡 · 银底鎏金", verts, faces, MAT_GILT, smooth=True)
     # Recessed silver inner flange ring & tiny jewel studs around guard face.
     for xo in (-0.0048, 0.0048):
         rim = [(xo, 0.0175 * (1.0 + 0.045 * cos(6 * 2 * pi * i / 48)) * cos(2 * pi * i / 48), 0.0272 * (1.0 + 0.045 * cos(6 * 2 * pi * i / 48)) * sin(2 * pi * i / 48)) for i in range(48)]
         make_tube_batch("小镡 · 银圈", [(rim, True)], MAT_SILVER, radius=0.00075)
 
-    # White pearl rayskin wooden hilt (length 0.180 m, graceful slight downward poise).
-    nu, nr_h = 56, 48
-    verts, faces = [], []
-    for i in range(nu + 1):
-        t = i / nu
-        x = -0.005 - (HILT_LEN - 0.006) * t
-        zc = -0.0045 * (t**1.65)
-        hz = 0.0168 - 0.0014 * sin(pi * t) - 0.0010 * t
-        hy = 0.0108 - 0.0008 * t
-        for j in range(nr_h):
-            a = 2.0 * pi * j / nr_h
-            verts.append((x, hy * (abs(cos(a)) ** 0.78) * (1 if cos(a) >= 0 else -1), zc + hz * (abs(sin(a)) ** 0.88) * (1 if sin(a) >= 0 else -1)))
-    for i in range(nu):
-        for j in range(nr_h):
-            k = (j + 1) % nr_h
-            faces.append((i * nr_h + j, i * nr_h + k, (i + 1) * nr_h + k, (i + 1) * nr_h + j))
-    faces.extend([tuple(reversed(range(nr_h))), tuple(range(nu * nr_h, (nu + 1) * nr_h))])
-    make_mesh("白鲛鱼皮 · 刀柄", verts, faces, MAT_RAYSKIN, smooth=True)
+    # Use the same curved section for the skin, metalwork and inlays.
+    def section(x, expand=0):
+        t = min(1.0, max(0.0, (-x - .005) / (HILT_LEN - .006)))
+        zc = -.0045 * t**1.65
+        hz = .0168 - .0014 * sin(pi*t) - .0010*t + expand
+        hy = .0108 - .0008*t + expand
+        if expand and x < -.146:
+            cap = max(0, ((-x - .146) / .046 - .76) / .25)
+            scale = sqrt(max(.08, 1 - cap**2))
+            hz, hy = hz * scale, hy * scale
+        return zc, hz, hy
 
-    # Silver-gilt openwork ferrule (`柄箍`), mid collar & Tang domed pommel cap (`柄首`)!
-    def _hilt_sleeve(x0, x1, expand, name, mat=MAT_GILT):
-        vv, ff = [], []
-        for i in range(16):
-            tt = i / 15.0
-            x = x0 + (x1 - x0) * tt
-            u_h = min(1.0, max(0.0, (-x - 0.005) / (HILT_LEN - 0.006)))
-            zc = -0.0045 * (u_h**1.65)
-            hz = 0.0168 - 0.0014 * sin(pi * u_h) - 0.0010 * u_h + expand
-            hy = 0.0108 - 0.0008 * u_h + expand
-            end_cap = 1.0 if (x1 > -0.17 or tt < 0.76) else sqrt(max(0.08, 1.0 - ((tt - 0.76) / 0.25) ** 2))
-            for j in range(44):
-                a = 2.0 * pi * j / 44.0
-                vv.append((x, hy * end_cap * (abs(cos(a)) ** 0.78) * (1 if cos(a) >= 0 else -1), zc + hz * end_cap * (abs(sin(a)) ** 0.88) * (1 if sin(a) >= 0 else -1)))
-        for i in range(15):
-            for j in range(44):
-                k = (j + 1) % 44
-                ff.append((i * 44 + j, i * 44 + k, (i + 1) * 44 + k, (i + 1) * 44 + j))
-        ff.extend([tuple(reversed(range(44))), tuple(range(15 * 44, 16 * 44))])
-        return make_mesh(name, vv, ff, mat, smooth=True)
+    def hilt_shell(x0, x1, expand, name, mat, rows):
+        verts, faces = [], []
+        count = 80
+        for i in range(rows + 1):
+            x = x0 + (x1 - x0) * i / rows
+            zc, hz, hy = section(x, expand)
+            for j in range(count):
+                a = 2 * pi * j / count
+                verts.append((x, hy * signed(cos(a), .78), zc + hz * signed(sin(a), .88)))
+                if i:
+                    p = (i - 1) * count + j
+                    q = (i - 1) * count + (j + 1) % count
+                    faces.append((p, q, q + count, p + count))
+        faces.extend([tuple(reversed(range(count))), tuple(range(rows*count, len(verts)))])
+        if expand:
+            return gilt_mount(name, verts, faces, mat)
+        return make_mesh(name, verts, faces, mat, smooth=True)
 
-    _hilt_sleeve(-0.005, -0.036, 0.0011, "柄箍 · 银底鎏金")
-    _hilt_sleeve(-0.146, -0.192, 0.0014, "柄首 · 银底鎏金")
-    # Decorative silver rivets / `六叶` rosettes & glass jewels on hilt mounts!
-    for j_i, (jx, jz, j_mat) in enumerate(((-0.020, 0.0, MAT_BLUE_GLASS), (-0.163, -0.0035, MAT_GREEN_GLASS), (-0.176, -0.0040, MAT_CRYSTAL))):
-        for side in (-1.0, 1.0):
-            make_bezel_jewel(f"柄饰 · 琉璃水晶{j_i}", (jx, side * 0.0114, jz), side, j_mat, rx=0.0032, rz=0.0032)
-    # Tang scrollwork wrapping ferrule & pommel cap (lush twin interwoven vines!).
+    ferrule, pommel = .0011, .0014
+    hilt_shell(-.005, .001 - HILT_LEN, 0, "白鲛鱼皮 · 刀柄", MAT_RAYSKIN, 56)
+    hilt_shell(-.005, -.036, ferrule, "柄箍 · 银底鎏金", MAT_GILT, 16)
+    hilt_shell(-.146, -.192, pommel, "柄首 · 银底鎏金", MAT_GILT, 36)
+
+    def face_y(x, z, expand=0):
+        zc, hz, hy = section(x, expand)
+        return hy * max(0, 1 - abs((z - zc) / hz)**(2 / .88))**(.78 / 2)
+
+    jewels = [(-.020, 0, MAT_BLUE_GLASS, ferrule), (-.163, -.0035, MAT_GREEN_GLASS, pommel),
+              (-.176, -.004, MAT_CRYSTAL, pommel)]
     all_scrolls = []
-    for side in (-1.0, 1.0):
+    for side in (-1, 1):
+        for i, (x, z, mat, expand) in enumerate(jewels):
+            y = face_y(x, z, expand) - .0002
+            make_bezel_jewel(f"柄饰 · 琉璃水晶{i}", (x, side*y, z), side, mat, rx=.0032, rz=.0032)
+        for x, z, mat in ((-.068, -.0008, MAT_CRYSTAL), (-.122, -.0024, MAT_BLUE_GLASS)):
+            make_bezel_jewel("柄钉 · 嵌宝", (x, side*(face_y(x, z) - .0002), z), side, mat, rx=.0024, rz=.0024)
+
         for cp in (False, True):
-            all_scrolls.extend(_tang_scroll_paths(-0.034, -0.007, -0.0115, 0.0115, lambda x, z: 0.0124, side, waves=2, counter_phase=cp))
-            all_scrolls.extend(_tang_scroll_paths(-0.181, -0.149, -0.014, 0.006, lambda x, z: 0.0122, side, waves=2, counter_phase=cp))
-        all_scrolls.extend(_six_petal_rosette_paths(-0.095, side * 0.0108, -0.0018, 0.0068, 0.0068, side))
-    make_tube_batch("柄部 · 鎏金唐草与六叶", all_scrolls, MAT_SILVER if not RESTORED else MAT_GILT, radius=0.00046)
-    # Subtle twin silver-gilt peg pins (`目钉`) anchoring white rayskin hilt.
-    for px, pz, jm in ((-0.068, -0.0008, MAT_CRYSTAL), (-0.122, -0.0024, MAT_BLUE_GLASS)):
-        for side in (-1.0, 1.0):
-            make_bezel_jewel("柄钉 · 嵌宝", (px, side * 0.0102, pz), side, jm, rx=0.0024, rz=0.0024)
+            all_scrolls.extend(_tang_scroll_paths(-.034, -.007, -.0115, .0115,
+                lambda x, z: face_y(x, z, ferrule) + .00012, side, waves=2, counter_phase=cp))
+            all_scrolls.extend(_tang_scroll_paths(-.181, -.149, -.014, .006,
+                lambda x, z: face_y(x, z, pommel) + .00012, side, waves=2, counter_phase=cp))
+        for path, closed in _six_petal_rosette_paths(-.095, 0, -.0018, .0068, .0068, side):
+            petal = [(x, side * (face_y(x, z) + .00012), z) for x, _, z in path]
+            all_scrolls.append((petal, closed))
+    make_tube_batch("柄部 · 鎏金唐草与六叶", all_scrolls, MAT_SILVER if not RESTORED else MAT_GILT,
+                    radius=.00046, bevel_res=4, res=5)
     # Silver-gilt cord ring at pommel butt end with delicate braided purple silk cord stub.
     bpy.ops.mesh.primitive_torus_add(
         major_segments=28, minor_segments=10, major_radius=0.0072, minor_radius=0.00135,

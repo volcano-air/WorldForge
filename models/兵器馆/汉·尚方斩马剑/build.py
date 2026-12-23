@@ -39,8 +39,8 @@ silk = g.finish('苍丝', '032528', '1b645f', .12, .42, silk=.14)
 thread = g.finish('柳丝', '435f50', '97b993', .16, .40, silk=.12)
 steel = g.finish('秋水 · 清光', '9cacbb', 'e0e9ed', .95, .232,
                  detail_scale=42, detail_spread=.036, bump=.05)
-blue = g.finish('秋水 · 远山', '485976', '879aa9', .96, .267, detail_scale=42)
-silver = g.finish('秋水 · 雪', 'c1cdd2', 'f9ffff', .98, .182, detail_scale=42)
+blue = g.finish('秋水 · 远山', '485976', '879aa9', .96, .245, detail_scale=42, detail_spread=.036, bump=.05)
+silver = g.finish('秋水 · 雪', 'c1cdd2', 'f9ffff', .98, .182, detail_scale=42, detail_spread=.036, bump=.05)
 
 
 def drawing(t):

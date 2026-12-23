@@ -37,7 +37,7 @@ import bmesh
 from mathutils import Vector
 
 from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
-from shared.blender.gallery import tapered_faces
+from shared.blender.gallery import polished_steel, radial_plate, tapered_faces
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -227,65 +227,9 @@ def _build_jade_material():
 
 
 def _build_steel_material():
-    """Silky forged Chinese pattern steel (`百炼花纹钢`) — whisper-subtle watered sheen."""
-    name = "百炼花纹钢 · 寒锋" if RESTORED else "百炼花纹钢 · 传世"
-    vp = (0.62, 0.65, 0.70) if RESTORED else (0.43, 0.45, 0.48)
-    mat, n, l, p = _new_material(name, vp)
-    tc = n.new("ShaderNodeTexCoord")
-
-    # Whisper-subtle tight folded-steel watered-silk ripples (never blotchy camo!).
-    mp = n.new("ShaderNodeMapping")
-    mp.inputs["Scale"].default_value = (1.5, 1.0, 14.0)
-    l.new(tc.outputs["Object"], mp.inputs["Vector"])
-    wave = n.new("ShaderNodeTexWave")
-    wave.wave_type = "BANDS"
-    wave.bands_direction = "DIAGONAL"
-    wave.wave_profile = "SIN"
-    wave.inputs["Scale"].default_value = 26.0
-    wave.inputs["Distortion"].default_value = 4.6
-    wave.inputs["Detail"].default_value = 4.5
-    wave.inputs["Detail Scale"].default_value = 2.0
-    l.new(mp.outputs["Vector"], wave.inputs["Vector"])
-
-    # Fine lengthwise whetstone polish sheen.
-    pm = n.new("ShaderNodeMapping")
-    pm.inputs["Scale"].default_value = (0.6, 12.0, 90.0)
-    l.new(tc.outputs["Object"], pm.inputs["Vector"])
-    polish = _noise(n, l, pm.outputs["Vector"], 20.0, 2.5, 0.50)
-    age = _noise(n, l, tc.outputs["Object"], 18.0, 3.5, 0.58)
-
     if RESTORED:
-        stops = [
-            (0.18, (0.56, 0.59, 0.64)),
-            (0.50, (0.63, 0.66, 0.71)),
-            (0.84, (0.70, 0.73, 0.78)),
-        ]
-        r_lo, r_hi = 0.08, 0.14
-        b_pol, b_wave = 0.012, 0.006
-    else:
-        stops = [
-            (0.18, (0.35, 0.365, 0.385)),
-            (0.50, (0.41, 0.425, 0.445)),
-            (0.84, (0.47, 0.485, 0.505)),
-        ]
-        r_lo, r_hi = 0.14, 0.24
-        b_pol, b_wave = 0.020, 0.010
-
-    steel_col = _ramp(n, l, wave.outputs["Fac"], stops, "EASE")
-    if not RESTORED:
-        veil = _ramp(n, l, age, [(0.25, (0.82, 0.80, 0.76)), (0.82, (1.0, 0.99, 0.97))])
-        steel_col = _mix_rgba(n, l, 0.22, steel_col, veil, "MULTIPLY")
-    l.new(steel_col, p.inputs["Base Color"])
-    _set_input(p, "Metallic", 0.97 if RESTORED else 0.95)
-    _set_input(p, "Anisotropic", 0.52)
-    _set_input(p, "Coat Weight", 0.16 if RESTORED else 0.08)
-    _set_input(p, "Coat Roughness", 0.10)
-    rough = _map_range(n, l, _mix_rgba(n, l, 0.58, wave.outputs["Fac"], polish), 0.18, 0.82, r_lo, r_hi)
-    l.new(rough, p.inputs["Roughness"])
-    norm = _bump(n, l, wave.outputs["Fac"], b_wave, 0.00008)
-    norm = _bump(n, l, polish, b_pol, 0.00007, norm)
-    l.new(norm, p.inputs["Normal"])
-    return mat
+        return polished_steel("百炼花纹钢 · 寒锋", "c7cdd5", "d6dae2", .163, watered=True)
+    return polished_steel("百炼花纹钢 · 传世", "a2a4a7", "b6b7b8", .232, aged=True, watered=True)
 
 
 def _build_blued_ground_material():
@@ -1425,18 +1369,10 @@ def build_guard():
         (ry_in * 0.72, th * 1.28),
         (0.0, th * 1.36),
     ]
-    n_h, nh_p = 64, len(hub_prof)
-    hv, hf = [], []
-    for i in range(n_h):
-        ang = 2.0 * pi * i / n_h
-        cy, cz = cos(ang), sin(ang)
-        for rad_y, xo in hub_prof:
-            hv.append((gx + xo, rad_y * cy, rad_y * (rz_in / ry_in) * cz))
-    for i in range(n_h):
-        ni = (i + 1) % n_h
-        for j in range(nh_p):
-            nj = (j + 1) % nh_p
-            hf.append((i * nh_p + j, ni * nh_p + j, ni * nh_p + nj, i * nh_p + nj))
+    def hub_point(angle, radius, offset):
+        return gx + offset, radius * cos(angle), radius * (rz_in / ry_in) * sin(angle)
+
+    hv, hf = radial_plate(hub_prof, 96, hub_point)
     make_mesh("护手 · 中心盘芯", hv, hf, MAT_IRON, smooth=True)
     for xo in (-th * 1.04, th * 1.04):
         make_curve_tube(

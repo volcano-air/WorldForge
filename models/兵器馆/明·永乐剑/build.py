@@ -37,7 +37,7 @@ import bmesh
 from mathutils import Vector
 
 from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
-from shared.blender.gallery import tapered_faces
+from shared.blender.gallery import polished_steel, radial_plate, tapered_faces
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -153,26 +153,9 @@ def _bump(n, l, h, strength, distance, prev=None):
 
 
 def _build_steel():
-    m, n, l, p = _new_mat("精钢 · 菱脊双刃", (0.64, 0.68, 0.74) if RESTORED else (0.46, 0.48, 0.52))
-    tc = n.new("ShaderNodeTexCoord")
-    mp = n.new("ShaderNodeMapping")
-    mp.inputs["Scale"].default_value = (0.8, 1.0, 34.0)
-    l.new(tc.outputs["Object"], mp.inputs["Vector"])
-    gr = _noise(n, l, mp.outputs["Vector"], 34.0, 3.0, 0.54)
-    c = _ramp(
-        n, l, gr,
-        [(0.2, (0.58, 0.62, 0.68)), (0.55, (0.70, 0.74, 0.80)), (0.88, (0.82, 0.85, 0.90))]
-        if RESTORED
-        else [(0.2, (0.37, 0.39, 0.42)), (0.55, (0.48, 0.50, 0.53)), (0.88, (0.60, 0.61, 0.63))],
-    )
-    l.new(c, p.inputs["Base Color"])
-    _set(p, "Metallic", 0.99 if RESTORED else 0.96)
-    _set(p, "Anisotropic", 0.56)
-    _set(p, "Coat Weight", 0.22 if RESTORED else 0.12)
-    _set(p, "Coat Roughness", 0.06 if RESTORED else 0.12)
-    l.new(_mr(n, l, gr, 0.2, 0.8, 0.07 if RESTORED else 0.12, 0.13 if RESTORED else 0.20), p.inputs["Roughness"])
-    l.new(_bump(n, l, gr, 0.010 if RESTORED else 0.018, 0.00006), p.inputs["Normal"])
-    return m
+    if RESTORED:
+        return polished_steel("精钢 · 菱脊双刃", "d2d8e1", "dfe4eb", .156)
+    return polished_steel("精钢 · 菱脊双刃", "aaadb3", "bfc3c8", .219, aged=True)
 
 
 def _build_gilt_iron(is_punched_grip: bool = False):
@@ -395,19 +378,14 @@ def build_blade():
 def build_kirtimukha_guard():
     """Fierce Ming imperial Kirtimukha guard faithful to XXVIS.295 (crescent/disc, crab-claw horns, silver fangs, mane curls)."""
     # Solid ornate flame-lobed guard plate wrapping blade root.
-    nr, n_p = 96, 6
     prof = [(0.0, -0.0135), (0.82, -0.0124), (1.0, -0.0052), (1.0, 0.0052), (0.82, 0.0124), (0.0, 0.0135)]
-    gv, gf = [], []
-    for i in range(nr):
-        a = 2.0 * pi * i / nr
-        sc = 1.0 + 0.14 * (sin(8.0 * a) ** 2) + 0.07 * cos(2.0 * a)
-        for rf, xo in prof:
-            gv.append((xo + 0.007 * rf * (abs(sin(a)) ** 1.4), 0.0235 * sc * rf * cos(a), 0.0470 * sc * rf * sin(a)))
-    for i in range(nr):
-        ni = (i + 1) % nr
-        for j in range(n_p):
-            nj = (j + 1) % n_p
-            gf.append((i * n_p + j, ni * n_p + j, ni * n_p + nj, i * n_p + nj))
+
+    def guard_point(a, rf, xo):
+        sc = 1 + .14 * sin(8 * a)**2 + .07 * cos(2 * a)
+        return (xo + .007 * rf * abs(sin(a))**1.4,
+                .0235 * sc * rf * cos(a), .0470 * sc * rf * sin(a))
+
+    gv, gf = radial_plate(prof, 192, guard_point)
     make_mesh("剑格 · 饕餮兽面基盘", gv, gf, MAT_GILT, smooth=True)
 
     # Swirling carved mane curls hugging outer flame halo (`卷鬃火焰`).

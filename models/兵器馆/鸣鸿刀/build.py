@@ -34,9 +34,9 @@ ember = g.finish('飞羽 · 丹霞', 'bc2715', 'ff8433', .73, .255, scale=12, de
 flame = g.finish('日华 · 琥珀', 'cc2c08', 'ffaf22', .39, .17, coat=.42)
 black = g.finish('玄玉', '07070c', '2b202a', .25, .30, coat=.28, scale=5)
 cord = g.finish('赤丝', '540e21', 'ab201d', .16, .39, silk=.088)
-steel = g.finish('暮霞 · 明', 'a29291', 'f1d9c3', .96, .225, detail_scale=38)
-plum = g.finish('暮霞 · 紫', '312339', '79617a', .95, .256, detail_scale=38)
-dusk = g.finish('暮霞 · 暗', '181931', '38374b', .93, .256, detail_scale=38)
+steel = g.finish('暮霞 · 明', 'a29291', 'f1d9c3', .96, .205, detail_scale=38, detail_spread=.036, bump=.05)
+plum = g.finish('暮霞 · 紫', '312339', '79617a', .95, .235, detail_scale=38, detail_spread=.036, bump=.05)
+dusk = g.finish('暮霞 · 暗', '181931', '38374b', .93, .235, detail_scale=38, detail_spread=.036, bump=.05)
 
 
 def silhouette(t):

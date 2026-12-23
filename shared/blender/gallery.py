@@ -26,7 +26,8 @@ def rgb(hex_color):
 
 
 def finish(name, low, high, metallic, roughness, *, scale=9, detail_scale=None, grain=None,
-           detail_spread=.088, bump=.10, coat=0, silk=0, translucence=0):
+           detail_spread=.088, bump=.10, coat=0, silk=0, translucence=0,
+           texture_density=1, watered=False):
     """Layer fine, non-directional detail on polished surfaces. Reserve grain for cloth."""
     mat = bpy.data.materials.new(name)
     mat.diffuse_color = rgb(high)
@@ -52,7 +53,7 @@ def finish(name, low, high, metallic, roughness, *, scale=9, detail_scale=None, 
     def noise(vector, size, y, depth, warp=0):
         n = node('TexNoise', -880, y)
         link(vector, n.inputs['Vector'])
-        n.inputs['Scale'].default_value = size
+        n.inputs['Scale'].default_value = size * texture_density
         n.inputs['Detail'].default_value = depth
         n.inputs['Roughness'].default_value = .62
         n.inputs['Distortion'].default_value = warp
@@ -68,6 +69,22 @@ def finish(name, low, high, metallic, roughness, *, scale=9, detail_scale=None, 
         link(cloud, tint.inputs[1])
         link(wisps, tint.inputs[2])
         cloud = tint.outputs[0]
+        if watered:
+            # Contours of a drifting field suggest folded steel without a
+            # repeating wave or grooves in the reflection.
+            bands = node('Math', -540, 950)
+            bands.operation = 'MULTIPLY'
+            bands.inputs[1].default_value = 9
+            link(cloud, bands.inputs[0])
+            fold = node('Math', -330, 950)
+            fold.operation = 'PINGPONG'
+            fold.inputs[1].default_value = 1
+            link(bands.outputs[0], fold.inputs[0])
+            layers = node('MixRGB', -115, 890)
+            layers.inputs[0].default_value = .23
+            link(cloud, layers.inputs[1])
+            link(fold.outputs[0], layers.inputs[2])
+            cloud = layers.outputs[0]
         reflection = noise(coord, 114, -250, 2, warp=.21)
         grain_noise = noise(coord, 226, -680, 1.5)
         spread, distance = detail_spread, .00125
@@ -94,10 +111,18 @@ def finish(name, low, high, metallic, roughness, *, scale=9, detail_scale=None, 
     link(gloss.outputs[0], bsdf.inputs['Roughness'])
     surface = node('Bump', 0, -430)
     surface.inputs['Strength'].default_value = bump
-    surface.inputs['Distance'].default_value = distance
+    surface.inputs['Distance'].default_value = distance / texture_density
     link(grain_noise, surface.inputs['Height'])
     link(surface.outputs[0], bsdf.inputs['Normal'])
     return mat
+
+
+def polished_steel(name, low, high, roughness, *, aged=False, watered=False):
+    """Fine, independent colour, reflection and relief on metre-scale exhibits."""
+    return finish(name, low, high, .955 if aged else .985, roughness,
+                  texture_density=7.5, scale=5 if watered else 8, detail_scale=35,
+                  detail_spread=.044 if aged else .026, bump=.038 if aged else .022,
+                  coat=.04 if aged else .08, watered=watered)
 
 
 def begin(title, note):
@@ -211,6 +236,24 @@ def bead(col, name, center, radii, mat, sides=32):
     rows = [(x - a * cos(t), b * sin(t), c * sin(t))
             for t in (.001 + (pi - .002) * u for u in series(20))]
     return profile(col, name, rows, mat, axis=lambda _: y, z=z, sides=sides)
+
+
+def radial_plate(profile, segments, point):
+    """Sweep a disc profile between two shared centres, without collapsed quads."""
+    verts = [point(0, *profile[0])]
+    for row in profile[1:-1]:
+        verts.extend(point(TAU * i / segments, *row) for i in range(segments))
+    end = len(verts)
+    verts.append(point(0, *profile[-1]))
+    faces = []
+    for i in range(segments):
+        j = (i + 1) % segments
+        faces.append((0, 1 + j, 1 + i))
+        for base in range(1, end - segments, segments):
+            a, b = base + i, base + j
+            faces.append((a, b, b + segments, a + segments))
+        faces.append((end - segments + i, end - segments + j, end))
+    return verts, faces
 
 
 def tapered_faces(rows, sides):
