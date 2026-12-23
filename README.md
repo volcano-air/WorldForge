@@ -2,6 +2,33 @@
 
 一座用代码搭起来的数字展馆，收进历史里、传说里，以及一切值得多看两眼的东西。
 
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="models/兵器馆/越王勾践剑/README.md">
+        <img src="assets/goujian.webp" alt="越王勾践剑（现存）" width="100%">
+      </a>
+    </td>
+    <td width="50%" align="center">
+      <a href="models/礼器馆/司母辛四足觥/README.md">
+        <img src="assets/simuxin.webp" alt="司母辛四足觥（现存）" width="100%">
+      </a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="models/兵器馆/唐·陌刀/README.md">
+        <img src="assets/modao.webp" alt="唐·陌刀（复原）" width="100%">
+      </a>
+    </td>
+    <td width="50%" align="center">
+      <a href="models/兵器馆/鸣鸿刀/README.md">
+        <img src="assets/minghong.webp" alt="鸣鸿刀（复原）" width="100%">
+      </a>
+    </td>
+  </tr>
+</table>
+
 ## 项目结构
 
 ```text
@@ -15,47 +42,30 @@ WorldForge/
 │       ├── gallery.py   # 典籍/礼仪复原展品的共用照明与材质
 │       ├── bronze.py    # 礼器的青铜材质与锈蚀
 │       └── relief.py    # 礼器的浮雕截面与纹饰路径
+├── assets/      # README 展示预览图
 ├── scripts/     # 辅助脚本
-├── output/      # 本地生成文件（运行后创建，不入 Git）
-├── run_all.py   # 一键运行全部作品的入口
+├── output/      # 本地生成文件（不入 Git）
+├── run_all.py   # 一键运行全部作品
 └── AGENTS.md    # 开发协作约定
 ```
 
 ## 藏品示例
 
-- **兵器馆**：如 [越王勾践剑](models/兵器馆/越王勾践剑/README.md)、[吴王夫差矛](models/兵器馆/吴王夫差矛/README.md)、[金银钿装唐大刀](models/兵器馆/金银钿装唐大刀/README.md)、[唐·陌刀](models/兵器馆/唐·陌刀/README.md)（仅复原版）、[明·永乐剑](models/兵器馆/明·永乐剑/README.md)、[乾隆孔纯腰刀](models/兵器馆/乾隆孔纯腰刀/README.md) 等。
-- **礼器馆**：如 [司母戊鼎](models/礼器馆/司母戊鼎/README.md)、[司母辛四足觥](models/礼器馆/司母辛四足觥/README.md) 等。
+- **兵器馆**：[越王勾践剑](models/兵器馆/越王勾践剑/README.md)、[吴王夫差矛](models/兵器馆/吴王夫差矛/README.md)、[金银钿装唐大刀](models/兵器馆/金银钿装唐大刀/README.md)、[唐·陌刀](models/兵器馆/唐·陌刀/README.md)（仅复原版）、[明·永乐剑](models/兵器馆/明·永乐剑/README.md)、[乾隆孔纯腰刀](models/兵器馆/乾隆孔纯腰刀/README.md) 等。
+- **礼器馆**：[司母戊鼎](models/礼器馆/司母戊鼎/README.md)、[司母辛四足觥](models/礼器馆/司母辛四足觥/README.md) 等。
 
-更多作品直接浏览 [`models/`](models/)。
+更多作品见 [`models/`](models/)。
 
-## 开发与使用
+## 运行与开发
 
-- 各作品按需组织源码、素材、预览及导出文件，运行方式可在对应目录中说明。
-- 可根据作品选择 Blender、Three.js 或其他适合的工具，不限定统一技术栈与文件格式。
-- 普通模型可使用通用查看器，复杂交互作品可采用独立的展示入口。
+- **单件运行**：安装 Blender 后，在 VS Code 中直接运行作品目录下的 `build.py`（无需安装 `bpy`），生成文件自动输出至 `output/` 对应层级。
+- **批量运行**：运行根目录 `run_all.py` 可一键重建全部 `.blend` 工程；终端加 `--preview` 可一并渲染预览图。
+- **启动器**：`shared/blender/launcher.py` 会自动从 `BLENDER_EXE`、记忆路径、`PATH` 及常见目录查找 Blender（未检测到时弹窗选择一次）；直接运行它可打开可选的单件交互菜单。
+- **代码分工**：单件造型、纹饰与构图改各作品的 `build.py`；共用棚拍与保存改 `shared/blender/exhibit.py`；鼎与觥共用 `bronze.py` 和 `relief.py`，部分典籍/礼仪复原展品共用 `gallery.py`。
+- **灯光与视角**：常规展品采用三点柔光，材质预览使用随视角调整的 `studio.exr`（关闭 World Space Lighting）；两版共用相同照明与构图。若打开时沿用了旧视图，可在「文件 → 打开」中勾选「加载界面」（Load UI）。
 
-### Blender 作品快速运行
-
-安装 Blender 后，在 VS Code 中直接打开作品目录里的 `build.py` 并点击运行 Python 文件，即可生成该作品的 Blender 工程；要一次全部更新，直接运行根目录的 `run_all.py`（终端加 `--preview` 可一并渲染预览图）。无需安装 `bpy`。
-
-底层自动查找与启动逻辑位于 `shared/blender/launcher.py`，也可以直接运行它打开可选的单件交互菜单。
-
-启动器会从 PATH、Windows 安装记录和常见安装目录查找 Blender。自定义或便携安装未被检测到时，可在文件选择窗口选一次 Blender 程序，之后会记住路径。也可以通过环境变量 `BLENDER_EXE` 指定程序。生成文件统一放在根目录 `output/` 下，按源码类别和作品名称组织，例如 `output/models/兵器馆/亚丑钺/`。该目录自动创建，不提交 Git。可用选项以各作品说明为准。
-
-### Blender 作品的代码分工
-
-- 调整某件藏品的造型、纹饰布局、灯位或取景，编辑该作品目录下的 `build.py`。
-- 调整展品共用的预览、环境光或保存逻辑，编辑 `shared/blender/exhibit.py`。
-- 鼎和觥共用 `bronze.py` 的材质和 `relief.py` 的浮雕算法；部分典籍/礼仪复原展品共用 `gallery.py`；其余藏品在各自的 `build.py` 中定义材质和纹饰。
-
-运行脚本时请保留仓库目录结构。生成的 `.blend` 可以单独打开。
-
-展品采用三点布光。侧前方约 45° 的大面积主光模拟窗光，另一侧用柔光模拟墙面反射，背侧用弱光勾勒轮廓。材质预览额外使用随视角旋转的 `studio.exr` 环境补光，关闭 World Space Lighting。F12 使用同一组摄影灯和独立的渲染环境。同一件藏品的两版使用相同的照明和构图。打开时若沿用了上一个工程的视图，可在 Blender 的「文件 → 打开」中启用「加载界面」（Load UI）后重新打开。
-
-其他工具制作的作品不受此入口限制。
-
-项目结构随作品和实际需求逐步扩展。
+请保留仓库目录结构；生成的 `.blend` 可独立打开。其他工具作品不受此入口限制，技术栈按需选择。
 
 ## 许可证
 
-原创程序代码及配套软件文档采用 [MIT](LICENSE)（署名 volcano-air）；第三方素材和衍生数据沿用各自的原许可，见 [第三方素材与许可](THIRD_PARTY_NOTICES.md)。独立发布的艺术作品和生成文件以各自适用的许可说明为准。
+原创程序代码及配套软件文档采用 [MIT](LICENSE)（署名 volcano-air）；第三方素材和衍生数据沿用各自原许可，见 [第三方素材与许可](THIRD_PARTY_NOTICES.md)。独立发布的艺术作品与生成文件以各自许可说明为准。
