@@ -10,7 +10,7 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name != 'bpy':
         raise
-    from run import launch_artwork
+    from shared.blender.launcher import launch_artwork
 
     raise SystemExit(launch_artwork(__file__, sys.argv[1:], defaults=[['--build-only']]))
 

@@ -13,7 +13,7 @@ WorldForge / 礼器馆。参考中国国家博物馆藏商代司母戊青铜方�
 
 ## 生成
 
-安装 Blender。在 VS Code 直接运行本目录的 `build.py`，或在终端运行 `python build.py`，自动寻找 Blender 并生成两个工程文件。也可从仓库根目录运行 `run.py` 选择所需版本。
+安装 Blender。在 VS Code 直接运行本目录的 `build.py`，或在终端运行 `python build.py`，自动寻找 Blender 并生成两个工程文件。也可从仓库根目录运行 `shared/blender/launcher.py` 选择所需版本。
 
 如直接使用 Blender：
 

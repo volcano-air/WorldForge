@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 EXE = "blender.exe" if os.name == "nt" else "blender"
 CACHE = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / ".config"))) / "WorldForge" / "blender-path.txt"
 
@@ -181,11 +181,11 @@ def interactive_selection():
     return script, args
 
 
-def launch(script, argument_sets):
+def launch(script, argument_sets, blender=None):
     script = Path(script).resolve()
     if not script.is_file() or script.suffix != ".py":
         raise SystemExit(f"找不到 Python 脚本：{script}")
-    blender = discover_blender() or select_blender()
+    blender = blender or discover_blender() or select_blender()
     print(f"Blender: {blender}", flush=True)
     for script_args in argument_sets:
         print(f"运行：{script} {' '.join(script_args)}", flush=True)

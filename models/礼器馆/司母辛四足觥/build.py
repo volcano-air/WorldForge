@@ -11,9 +11,9 @@ from pathlib import Path
 
 # 直接运行时由仓库入口启动 Blender，在 Blender 内继续构建。
 MODEL_DIR = Path(__file__).resolve().parent
-PROJECT = next((p for p in MODEL_DIR.parents if (p / "run.py").is_file()), None)
+PROJECT = next((p for p in MODEL_DIR.parents if (p / "shared" / "blender" / "launcher.py").is_file()), None)
 if PROJECT is None:
-    raise SystemExit("请保留 WorldForge 仓库目录及根目录的 run.py。")
+    raise SystemExit("请保留 WorldForge 仓库目录及 shared/blender/launcher.py。")
 sys.path.insert(0, str(PROJECT))
 
 try:
@@ -21,7 +21,7 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name != "bpy":
         raise
-    from run import launch_artwork
+    from shared.blender.launcher import launch_artwork
 
     raise SystemExit(launch_artwork(__file__, sys.argv[1:]))
 

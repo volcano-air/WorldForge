@@ -13,7 +13,7 @@ WorldForge / 兵器馆。参考北京故宫博物院所藏清乾隆天字三号�
 
 ## 生成
 
-在 VS Code 中直接运行本目录的 `build.py`（或 `python build.py`），会自动调用根目录 `run.py` 启动 Blender 并生成两版 `.blend` 工程，无需安装 `bpy`。
+在 VS Code 中直接运行本目录的 `build.py`（或 `python build.py`），会自动调用`shared/blender/launcher.py` 启动 Blender 并生成两版 `.blend` 工程，无需安装 `bpy`。
 
 也可通过 Blender 命令行直接生成或渲染：
 

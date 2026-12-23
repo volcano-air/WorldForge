@@ -10,8 +10,8 @@
 
 ```bash
 python models/兵器馆/秦王剑/build.py
-python run.py models/兵器馆/秦王剑/build.py -- --preview
-python run.py models/兵器馆/秦王剑/build.py -- --preview --detail
+python shared/blender/launcher.py models/兵器馆/秦王剑/build.py -- --preview
+python shared/blender/launcher.py models/兵器馆/秦王剑/build.py -- --preview --detail
 ```
 
-第一条只生成复原版工程，后两条分别渲染全景和局部。在 `run.py` 命令中去掉 `--preview` 可渲染大图。输出位于 `output/models/兵器馆/秦王剑/`。
+第一条只生成复原版工程，后两条分别渲染全景和局部。在 `shared/blender/launcher.py` 命令中去掉 `--preview` 可渲染大图。输出位于 `output/models/兵器馆/秦王剑/`。

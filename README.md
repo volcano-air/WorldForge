@@ -10,13 +10,14 @@ WorldForge/
 ├── demos/       # 交互作品与模拟应用
 ├── shared/      # 共用素材、组件与工具
 │   └── blender/
+│       ├── launcher.py  # Blender 自动查找、启动与单件菜单
 │       ├── exhibit.py   # 展品预览、摄影环境和保存
 │       ├── gallery.py   # 典籍/礼仪复原展品的共用照明与材质
 │       ├── bronze.py    # 礼器的青铜材质与锈蚀
 │       └── relief.py    # 礼器的浮雕截面与纹饰路径
 ├── scripts/     # 辅助脚本
 ├── output/      # 本地生成文件（运行后创建，不入 Git）
-├── run.py       # 可选的 Blender 启动入口
+├── run_all.py   # 一键运行全部作品的入口
 └── AGENTS.md    # 开发协作约定
 ```
 
@@ -35,7 +36,9 @@ WorldForge/
 
 ### Blender 作品快速运行
 
-安装 Blender 后，在 VS Code 中直接打开作品目录里的 `build.py` 并点击运行 Python 文件。默认生成展示版本的 Blender 工程，无需选择菜单、无需安装 `bpy`。根目录 `run.py` 也可作为可选启动菜单。
+安装 Blender 后，在 VS Code 中直接打开作品目录里的 `build.py` 并点击运行 Python 文件，即可生成该作品的 Blender 工程；要一次全部更新，直接运行根目录的 `run_all.py`（终端加 `--preview` 可一并渲染预览图）。无需安装 `bpy`。
+
+底层自动查找与启动逻辑位于 `shared/blender/launcher.py`，也可以直接运行它打开可选的单件交互菜单。
 
 启动器会从 PATH、Windows 安装记录和常见安装目录查找 Blender。自定义或便携安装未被检测到时，可在文件选择窗口选一次 Blender 程序，之后会记住路径。也可以通过环境变量 `BLENDER_EXE` 指定程序。生成文件统一放在根目录 `output/` 下，按源码类别和作品名称组织，例如 `output/models/兵器馆/亚丑钺/`。该目录自动创建，不提交 Git。可用选项以各作品说明为准。
 

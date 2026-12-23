@@ -8,7 +8,7 @@ WorldForge / 礼器馆。以1976年河南安阳殷墟妇好墓出土、河南博
 
 ## 生成
 
-安装 Blender 后，在 VS Code 中直接运行本目录的 `build.py`（或 `python build.py`），自动寻找 Blender 并生成现存版、复原版两份工程。也可以运行仓库根目录的 `run.py` 选择作品。
+安装 Blender 后，在 VS Code 中直接运行本目录的 `build.py`（或 `python build.py`），自动寻找 Blender 并生成现存版、复原版两份工程。也可以运行 `shared/blender/launcher.py` 选择作品。
 
 从 Blender 命令行运行：
 
