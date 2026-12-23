@@ -1,18 +1,17 @@
 # WorldForge
 
-WorldForge 是一个面向三维建模、数字场景与交互式体验的创作项目，涵盖独立模型、场景设计、动画、可视化和交互实验。
-
-每个作品独立开发和管理，逐步积累可复用的素材、组件与工具，并为后续展示和发布保留扩展空间。
+一座用代码搭起来的数字展馆，收进历史里、传说里，以及一切值得多看两眼的东西。
 
 ## 项目结构
 
 ```text
 WorldForge/
-├── models/      # 独立模型与场景
+├── models/      # 独立模型与场景（兵器馆、礼器馆）
 ├── demos/       # 交互作品与模拟应用
 ├── shared/      # 共用素材、组件与工具
 │   └── blender/
 │       ├── exhibit.py   # 展品预览、摄影环境和保存
+│       ├── gallery.py   # 典籍/礼仪复原展品的共用照明与材质
 │       ├── bronze.py    # 礼器的青铜材质与锈蚀
 │       └── relief.py    # 礼器的浮雕截面与纹饰路径
 ├── scripts/     # 辅助脚本
@@ -20,6 +19,13 @@ WorldForge/
 ├── run.py       # 可选的 Blender 启动入口
 └── AGENTS.md    # 开发协作约定
 ```
+
+## 藏品示例
+
+- **兵器馆**：如 [越王勾践剑](models/兵器馆/越王勾践剑/README.md)、[吴王夫差矛](models/兵器馆/吴王夫差矛/README.md)、[金银钿装唐大刀](models/兵器馆/金银钿装唐大刀/README.md)、[唐·陌刀](models/兵器馆/唐·陌刀/README.md)（仅复原版）、[明·永乐剑](models/兵器馆/明·永乐剑/README.md)、[乾隆孔纯腰刀](models/兵器馆/乾隆孔纯腰刀/README.md) 等。
+- **礼器馆**：如 [司母戊鼎](models/礼器馆/司母戊鼎/README.md)、[司母辛四足觥](models/礼器馆/司母辛四足觥/README.md) 等。
+
+更多作品直接浏览 [`models/`](models/)。
 
 ## 开发与使用
 
@@ -29,15 +35,15 @@ WorldForge/
 
 ### Blender 作品快速运行
 
-安装 Blender 后，在 VS Code 中直接打开作品目录里的 `build.py` 并点击运行 Python 文件。默认生成两种展示版本的 Blender 工程，无需选择菜单、无需安装 `bpy`。根目录 `run.py` 也可作为可选启动菜单。
+安装 Blender 后，在 VS Code 中直接打开作品目录里的 `build.py` 并点击运行 Python 文件。默认生成展示版本的 Blender 工程，无需选择菜单、无需安装 `bpy`。根目录 `run.py` 也可作为可选启动菜单。
 
 启动器会从 PATH、Windows 安装记录和常见安装目录查找 Blender。自定义或便携安装未被检测到时，可在文件选择窗口选一次 Blender 程序，之后会记住路径。也可以通过环境变量 `BLENDER_EXE` 指定程序。生成文件统一放在根目录 `output/` 下，按源码类别和作品名称组织，例如 `output/models/兵器馆/亚丑钺/`。该目录自动创建，不提交 Git。可用选项以各作品说明为准。
 
 ### Blender 作品的代码分工
 
 - 调整某件藏品的造型、纹饰布局、灯位或取景，编辑该作品目录下的 `build.py`。
-- 调整四件藏品共用的预览、环境光或保存逻辑，编辑 `shared/blender/exhibit.py`。
-- 鼎和觥共用 `bronze.py` 的材质和 `relief.py` 的浮雕算法。剑和钺在各自的生成脚本中定义材质和纹饰。
+- 调整展品共用的预览、环境光或保存逻辑，编辑 `shared/blender/exhibit.py`。
+- 鼎和觥共用 `bronze.py` 的材质和 `relief.py` 的浮雕算法；部分典籍/礼仪复原展品共用 `gallery.py`；其余藏品在各自的 `build.py` 中定义材质和纹饰。
 
 运行脚本时请保留仓库目录结构。生成的 `.blend` 可以单独打开。
 
