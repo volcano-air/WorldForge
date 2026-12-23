@@ -380,16 +380,15 @@ if RESTORED:
     # Smooth, rounded visual end-cap for the decorative 3D exhibit.
     p = p[:-5] + [(0.87,.180),(.90,.166),(.93,.145),(.95,.124),(.97,.096),
                     (.985,.068),(.995,.039),(1.0,.020),(1.003,.010)]
+ridge, shoulder, rim = .056, .041, .0013
 verts=[]
 for u,w in p:
     x=xstart+L*u
-    # Soft lozenge section suitable for a digital museum prop.
-    for y,z in [(-w,.014),(-w*.70,.059),(0,.073),(w*.70,.059),(w,.014),
-                (w,-.014),(w*.70,-.059),(0,-.073),(-w*.70,-.059),(-w,-.014)]:
-        
-        if RESTORED and u>.88:
-            z *= .35+.65*max(0,1-(u-.88)/.14)**.5
-        verts.append((x,y,z))
+    # Preserve both patterned faces as the silhouette narrows.
+    scale = min(1, w / .19)
+    for y,z in [(-w,rim),(-w*.70,shoulder),(0,ridge),(w*.70,shoulder),(w,rim),
+                (w,-rim),(w*.70,-shoulder),(0,-ridge),(-w*.70,-shoulder),(-w,-rim)]:
+        verts.append((x,y,z*scale))
 faces=[];slots=[]
 for j in range(len(p)-1):
     for k in range(10):
@@ -404,7 +403,7 @@ for poly,idx in zip(blade.data.polygons,slots):
         vi=blade.data.loops[li].vertex_index;j,k=divmod(vi,10)
         u,w=p[j];coord=verts[vi]
         uv.data[li].uv=(min(u,1.0),(coord[1]/w+1)*.5)
-bev=blade.modifiers.new("Rounded exhibition rim","BEVEL");bev.width=.012;bev.segments=3
+bev=blade.modifiers.new("Rounded exhibition rim","BEVEL");bev.width=.001;bev.segments=3
 norm=blade.modifiers.new("Weighted visual normals","WEIGHTED_NORMAL");norm.keep_sharp=True
 
 # Bird-worm script as filled vector outlines embedded in Python source.
@@ -433,7 +432,7 @@ for vertex in letters.data.vertices:
     u=.027+.30*xx if RESTORED else .035+.26*xx
     t=(yy-.5)*(1.30 if RESTORED else 1.18)
     w=float(np.interp(u,[row[0] for row in p],[row[1] for row in p]))
-    z=.073-(.073-.059)*abs(t)/.70
+    z=ridge-(ridge-shoulder)*abs(t)/.70
     vertex.co=(xstart+L*u,t*w,z+.0007)
 # Give the filled outlines shallow sidewalls when viewed at grazing angles.
 letters.data.update()

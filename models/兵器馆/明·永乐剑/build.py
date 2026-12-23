@@ -37,6 +37,7 @@ import bmesh
 from mathutils import Vector
 
 from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
+from shared.blender.gallery import tapered_faces
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -376,22 +377,18 @@ def build_blade():
     s_list = [1.0, 0.85, 0.42, 0.0, -0.42, -0.85, -1.0]
     ring = [(s, -1) for s in s_list] + [(s, 1) for s in reversed(s_list[1:-1])]
     nr = len(ring)
-    verts, faces = [], []
-    for i in range(nu + 1):
+    verts = []
+    for i in range(nu):
         u = i / nu
         x = BLADE_LEN * u
         hw = blade_half_w(u)
         ht = blade_half_thick(u)
         for s, sg in ring:
             a = abs(s)
-            y = sg * max(0.00024, ht * (1.0 - 0.92 * a))
+            y = sg * ht * (1.0 - 0.92 * a) * min(1.0, (1.0 - a) / .15)
             verts.append((x, y, s * hw))
-    for i in range(nu):
-        for j in range(nr):
-            k = (j + 1) % nr
-            faces.append((i * nr + j, (i + 1) * nr + j, (i + 1) * nr + k, i * nr + k))
-    faces.append(tuple(reversed(range(nr))))
-    faces.append(tuple(range(nu * nr, (nu + 1) * nr)))
+    verts.append((BLADE_LEN, 0, 0))
+    faces = tapered_faces(nu, nr)
     make_mesh("永乐剑 · 菱脊双刃钢身", verts, faces, MAT_STEEL, smooth=True)
 
 

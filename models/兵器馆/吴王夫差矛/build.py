@@ -41,6 +41,7 @@ import bmesh
 from mathutils import Vector
 
 from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
+from shared.blender.gallery import tapered_faces
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -435,17 +436,17 @@ def blade_spine_z(u: float) -> float:
 
 def blade_section_z(u: float, s: float) -> float:
     a = abs(s)
-    sp = blade_spine_z(u)
+    sp = min(blade_spine_z(u), .48 * blade_half_width(u))
     if a < 0.11:
         t = a / 0.11
         base = sp * (1.0 - 0.08 * t * t)
     else:
         t = (a - 0.11) / 0.89
-        base = sp * (0.92 * ((1.0 - t) ** 1.04)) + 0.00028 * (1.0 - 0.4 * u)
+        base = sp * .92 * (1.0 - t) ** 1.04
     f_u = smoothstep(0.03, 0.09, u) * (1.0 - smoothstep(0.68, 0.80, u))
     if f_u > 0.001:
         g_pos = max(0.0, 1.0 - ((a - 0.28) / 0.13) ** 2)
-        base = max(0.0008, base * (1.0 - 0.56 * (g_pos**1.35) * f_u))
+        base *= 1.0 - 0.56 * (g_pos**1.35) * f_u
     return base
 
 
@@ -457,20 +458,17 @@ def build_blade():
     s_list = s_half + [-x for x in reversed(s_half[:-1])]
     ring = [(s, 1) for s in s_list] + [(s, -1) for s in reversed(s_list[1:-1])]
     n_r = len(ring)
-    verts, faces, uvs = [], [], []
-    for i in range(nu + 1):
+    verts, uvs = [], []
+    for i in range(nu):
         u = i / nu
         x = X_NECK + BLADE_LEN * u
         w = blade_half_width(u)
         for s, sg in ring:
             verts.append((x, s * w, sg * blade_section_z(u, s)))
             uvs.append((u, (s + 1.0) * 0.5))
-    for i in range(nu):
-        for j in range(n_r):
-            k = (j + 1) % n_r
-            faces.append((i * n_r + j, (i + 1) * n_r + j, (i + 1) * n_r + k, i * n_r + k))
-    faces.append(tuple(reversed(range(n_r))))
-    faces.append(tuple(range(nu * n_r, (nu + 1) * n_r)))
+    verts.append((X_TIP, 0, 0))
+    uvs.append((1, .5))
+    faces = tapered_faces(nu, n_r)
     make_mesh("吴王夫差矛 · 菱纹矛锋", verts, faces, MAT_BLADE, smooth=True, uvs=uvs)
 
 

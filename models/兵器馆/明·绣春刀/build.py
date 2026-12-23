@@ -16,7 +16,7 @@ except ModuleNotFoundError as exc:
 
 from shared.blender import gallery as g
 from shared.blender.relief import bez, oval
-from math import cos, pi, sin, sqrt
+from math import cos, pi, sin
 
 g.begin('明·绣春刀', '《明史·职官志》与明人《出警图》仪仗设色，刀装为艺术推想。')
 body = g.group('一 · 春水')
@@ -53,13 +53,13 @@ def drawing(t):
     x = 7.95*t-.08
     bloom = max(0, (t-.825)/.175)
     w = .291*(1-.09*t)
-    return x, arc(x)+.23*bloom**2, w*sqrt(max(0, 1-bloom**1.8))
+    return x, arc(x)+.23*bloom**2, w * max(0, 1-bloom**1.8)**.82
 
 
 g.panel(body, '春水 · 弧光', drawing, [
     (-1,-.667,light), (-.667,.294,steel), (.294,.365,blueing),
     (.365,.438,light), (.438,.671,blueing), (.671,.724,light), (.724,1,steel),
-], gloss=.074)
+], gloss=.074, single_edged=True)
 
 
 def lotus(mapper, x, y, radius, border, veins, *, petals=8, turn=0):

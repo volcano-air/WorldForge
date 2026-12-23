@@ -186,7 +186,7 @@ for i in range(7):
     yy=-.39-.035*(1-(xx/.62)**2)
     upper += [(xx-.05,yy+.015),(xx-.05,yy-.065),(xx+.043,yy-.072),(xx+.05,yy+.005)]
 upper += [(.63,-.40),(.66,-.29)]
-lower=[(.66,-.29),(.66,-.56),(.58,-.65)]
+lower=[(.66,-.29),(.66,-.56)]
 for i in range(7):
     xx=.53-i*.176
     yy=-.70+.028*(xx/.62)**2
@@ -197,7 +197,9 @@ mouth=stitch(upper, lower)
 holes=tops+eye_holes+[brow_left,brow_right,ear_left,ear_right,mouth]
 def curve_solid(name,outline,holes,material):
     cu=bpy.data.curves.new(name,'CURVE');cu.dimensions='2D';cu.fill_mode='BOTH'
-    cu.resolution_u=2;cu.extrude=.095;cu.bevel_depth=.022;cu.bevel_resolution=4
+    # Leave room in the tight brow and tooth openings without moving the relief.
+    bevel = .007
+    cu.resolution_u=2;cu.extrude=.117-bevel;cu.bevel_depth=bevel;cu.bevel_resolution=4
     for i,poly in enumerate([outline]+holes):
         sp=cu.splines.new('POLY');poly=winding(poly,i==0);sp.points.add(len(poly)-1)
         for q,(x,y) in zip(sp.points,poly):q.co=(x,y,0,1)
@@ -209,10 +211,27 @@ def curve_solid(name,outline,holes,material):
     bm = bmesh.new()
     bm.from_mesh(ob.data)
     bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=1e-6)
+    # Start the taper below the mask. Follow the curved, weathered outline
+    # rather than flattening the corners to a straight line.
+    start = -1.20
+    bmesh.ops.bisect_plane(bm, geom=[*bm.verts, *bm.edges, *bm.faces],
+                           plane_co=(0, start, 0), plane_no=(0, 1, 0), dist=1e-6)
+    # The curve fill spans the plate in long triangles. Subdivide them so
+    # the middle of the arc can slope independently of the two corners.
+    spans = [e for e in bm.edges if max(v.co.y for v in e.verts) <= start + 1e-5
+             and abs(e.verts[0].co.x - e.verts[1].co.x) > .24]
+    bmesh.ops.subdivide_edges(bm, edges=spans, cuts=31, use_grid_fill=True)
+    xs, ys = zip(*sorted((x, y) for x, y in outline if y < -1.52))
+    for v in bm.verts:
+        if v.co.y < start:
+            edge = np.interp(v.co.x, xs, ys) - bevel
+            fade = min(1, (start - v.co.y) / (start - edge))
+            v.co.z *= 1 - .94 * fade
+    bm.normal_update()
     bm.to_mesh(ob.data)
     bm.free()
     ob.data.update()
-    for f in ob.data.polygons:f.use_smooth=abs(f.normal.z)<.95
+    for f in ob.data.polygons:f.use_smooth=f.center.y < start or abs(f.normal.z)<.95
     mod=ob.modifiers.new('Exhibit surface normal weighting','WEIGHTED_NORMAL');mod.keep_sharp=True
     return ob
 plate=curve_solid('Openwork ceremonial bronze relief',outer,holes,bronze)

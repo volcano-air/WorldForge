@@ -16,7 +16,7 @@ except ModuleNotFoundError as exc:
 
 from shared.blender import gallery as g
 from shared.blender.relief import bez, soft_path
-from math import cos, pi, sin, sqrt
+from math import cos, pi, sin
 
 g.begin('秦王剑', '《史记·刺客列传》与秦俑坑长剑意象，玄漆双夔为艺术推想。')
 body = g.group('一 · 长剑')
@@ -38,7 +38,7 @@ shade = g.finish('金影', '876338', 'c6a061', .96, .28, detail_scale=33)
 
 def silhouette(t):
     end = max(0, (t - .82) / .18)
-    return -.06 + 7.92 * t, 0, .263 * (1 - .22*t) * sqrt(max(0, 1 - end**1.3))
+    return -.06 + 7.92 * t, 0, .263 * (1 - .22*t) * max(0, 1 - end**1.3)**.82
 
 
 g.panel(body, '长剑 · 流金', silhouette, [

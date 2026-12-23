@@ -37,6 +37,7 @@ import bmesh
 from mathutils import Vector
 
 from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
+from shared.blender.gallery import tapered_faces
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -337,8 +338,8 @@ def build_blade():
     ring = [(s, -1) for s in s_list] + [(s, 1) for s in reversed(s_list[1:-1])]
     nr = len(ring)
 
-    verts, faces = [], []
-    for i in range(nu + 1):
+    verts = []
+    for i in range(nu):
         u = i / nu
         x = BLADE_LEN * u
         hw = blade_half_w(u)
@@ -352,17 +353,13 @@ def build_blade():
                 base = ht * (1.0 - 0.06 * (a / 0.12) ** 2)
             else:
                 t = (a - 0.12) / 0.88
-                base = max(0.00038, ht * 0.94 * ((1.0 - t) ** 0.95))
+                base = ht * 0.94 * (1.0 - t) ** 0.95
             if f_u > 0.001:
                 g = max(0.0, 1.0 - ((a - 0.28) / 0.13) ** 2)
-                base = max(0.0011, base * (1.0 - 0.48 * (g**1.35) * f_u))
+                base *= 1.0 - 0.48 * (g**1.35) * f_u
             verts.append((x, sg * base, s * hw))
-    for i in range(nu):
-        for j in range(nr):
-            k = (j + 1) % nr
-            faces.append((i * nr + j, (i + 1) * nr + j, (i + 1) * nr + k, i * nr + k))
-    faces.append(tuple(reversed(range(nr))))
-    faces.append(tuple(range(nu * nr, (nu + 1) * nr)))
+    verts.append((BLADE_LEN, 0, 0))
+    faces = tapered_faces(nu, nr)
     make_mesh("唐陌刀 · 双刃重锋", verts, faces, MAT_STEEL, smooth=True)
 
 

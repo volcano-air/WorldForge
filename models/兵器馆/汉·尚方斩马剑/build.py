@@ -16,7 +16,7 @@ except ModuleNotFoundError as exc:
 
 from shared.blender import gallery as g
 from shared.blender.relief import bez
-from math import cos, pi, sin, sqrt
+from math import cos, pi, sin
 
 g.begin('汉·尚方斩马剑', '《汉书·朱云传》剑名，结合汉代玉剑饰所作的艺术复原。')
 body = g.group('一 · 秋水')
@@ -45,7 +45,7 @@ silver = g.finish('秋水 · 雪', 'c1cdd2', 'f9ffff', .98, .182, detail_scale=4
 
 def drawing(t):
     cap = max(0, (t - .87) / .13)
-    return -.043 + 8.22*t, 0, .305*(1-.155*t) * sqrt(max(0, 1-cap**1.18))
+    return -.043 + 8.22*t, 0, .305*(1-.155*t) * max(0, 1-cap**1.18)**.82
 
 
 g.panel(body, '秋水', drawing, [

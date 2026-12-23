@@ -43,12 +43,12 @@ def silhouette(t):
     x = 7.65*t-.15
     end = max(0, (t-.76)/.24)
     y = .12*t+.54*t**3+.32*end**2
-    return x, y, (.414-.12*t+.051*sin(2*pi*t))*sqrt(max(0, 1-end**1.5))
+    return x, y, (.414-.12*t+.051*sin(2*pi*t)) * max(0, 1-end**1.5)**.82
 
 
 cloud_surface = g.panel(body,'暮霞',silhouette,[(-1,-.61,steel),(-.61,-.577,gold),
         (-.577,0,plum),(0,.49,dusk),(.49,.52,copper),(.52,.8,plum),
-        (.8,.862,bright),(.862,1,night)],gloss=.102)
+        (.8,.862,bright),(.862,1,night)], gloss=.102, single_edged=True)
 
 
 def ring(col, x, y, z, radius, thickness, mat, name):

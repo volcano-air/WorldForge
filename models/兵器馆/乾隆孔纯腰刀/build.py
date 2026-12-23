@@ -37,6 +37,7 @@ import bmesh
 from mathutils import Vector
 
 from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
+from shared.blender.gallery import tapered_faces
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -937,19 +938,17 @@ def build_blade():
         1.0, 0.96, 0.88, 0.82, 0.78, 0.74, 0.69, 0.64, 0.59, 0.54,
         0.48, 0.40, 0.32, 0.25, 0.18, 0.12, 0.0, -0.18, -0.40, -0.64, -0.84, -0.95, -1.0,
     ]
-    ring_spec = [(s, -1) for s in s_samples] + [(s, 1) for s in reversed(s_samples[1:-1])]
+    # Share the lower outline on the centre plane, keep both corners of the spine.
+    ring_spec = [(s, -1) for s in s_samples[:-1]] + [(-1, 0)]
+    ring_spec += [(s, 1) for s in reversed(s_samples[:-1])]
     n_ring = len(ring_spec)
-    verts, faces = [], []
-    for i in range(nu + 1):
+    verts = []
+    for i in range(nu):
         u = i / nu
         for s, side in ring_spec:
             verts.append(tuple(blade_surface_pt(u, s, side)))
-    for i in range(nu):
-        for j in range(n_ring):
-            k = (j + 1) % n_ring
-            faces.append((i * n_ring + j, (i + 1) * n_ring + j, (i + 1) * n_ring + k, i * n_ring + k))
-    faces.append(tuple(reversed(range(n_ring))))
-    faces.append(tuple(range(nu * n_ring, (nu + 1) * n_ring)))
+    verts.append(tuple(blade_surface_pt(1, 0, 0)))
+    faces = tapered_faces(nu, n_ring)
     return make_mesh("百炼花纹钢 · 刀身", verts, faces, MAT_STEEL, smooth=True)
 
 

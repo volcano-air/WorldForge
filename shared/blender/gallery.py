@@ -213,57 +213,80 @@ def bead(col, name, center, radii, mat, sides=32):
     return profile(col, name, rows, mat, axis=lambda _: y, z=z, sides=sides)
 
 
-def panel(col, name, drawing, bands, *, gloss=.075):
-    """Sweep one closed display surface and return its front relief mapper."""
-    def height(a, s):
-        return gloss * (1 - .76 * abs(a) + .035 * sin(pi * s)) + .028
+def tapered_faces(rows, sides):
+    """Connect consecutive rings and close the last one at a shared tip vertex."""
+    faces = [tuple(range(sides))]
+    for i in range(rows - 1):
+        for j in range(sides):
+            p = i * sides + j
+            q = i * sides + (j + 1) % sides
+            faces.append((p, p + sides, q + sides, q))
+    tip = rows * sides
+    start = tip - sides
+    faces.extend((start + j, tip, start + (j + 1) % sides) for j in range(sides))
+    return faces
 
-    # Adjacent colours share vertices. Round both borders into the reverse face.
+
+def panel(col, name, drawing, bands, *, gloss=.075, single_edged=False):
+    """Sweep one closed display surface and return its front relief mapper."""
+    # The outer colour band fades to a thin highlight. Sabres keep a rounded
+    # spine on the positive side, swords mirror the bevel on both sides.
+    def margin(a):
+        return .030 if single_edged and a > 0 else .004
+
+    def height(a, s):
+        shoulder = -bands[0][1] if a < 0 else bands[-1][0]
+        if single_edged and a > 0:
+            shoulder = 1
+        h = 1 - .56 * min(abs(a), shoulder)
+        if abs(a) > shoulder:
+            fade = (abs(a) - shoulder) / (1 - shoulder)
+            h += (.015 - h) * fade
+        return gloss * .80 * (h + .025 * sin(pi * s))
+
+    # Keep the front, narrow rim and reverse face on the same closed mesh.
     steps = 6
     front, slots = [], []
     for index, (lo, hi, _) in enumerate(bands):
         for s in series(steps)[:-1]:
             a = lo + (hi - lo) * s
-            front.append((a, height(a, s)))
+            front.append((a * (1 - margin(a)), height(a, s)))
             slots.append(index)
-    front.append((1, height(1, 1)))
-    rim = [(1 + .035 * sin(pi*s), height(1, 1) * cos(pi*s))
-           for s in series(steps)[1:-1]]
-    section = (front + rim + [(a, -h) for a, h in reversed(front)]
-               + [(-a, -h) for a, h in rim])
+    front.append((1 - margin(1), height(1, 1)))
+
+    def rim(side):
+        return [(side * (1 - margin(side) * (1 - sin(pi*s))),
+                 side * height(side, 0) * cos(pi*s)) for s in series(steps)[1:-1]]
+
+    section = front + rim(1) + [(a, -h) for a, h in reversed(front)] + rim(-1)
     materials = slots + [slots[-1]] * steps + slots[::-1] + [0] * steps
 
-    full_width = drawing(0)[2] * .65
+    full_width = drawing(0)[2]
 
     def frame(t):
         x, y, width = drawing(t)
         r = min(1, width / full_width)
-        return x, y, width / 1.035, r * (1.5 - .5 * r * r)
+        return x, y, width, r
 
     # Sample more densely near the curved end. All bands meet at one vertex.
-    n = len(section)
-    verts, faces = [], [tuple(range(n))]
-    for i, u in enumerate(series(220)[:-1]):
-        x, y, w, scale = frame(1 - (1 - u)**2)
+    rows = 220
+    verts = []
+    for u in series(rows)[:-1]:
+        x, y, w, scale = frame(1 - (1 - u)**1.5)
         verts.extend((x, y + a*w, scale*h) for a, h in section)
-        if i:
-            for j in range(n):
-                p, q = (i-1)*n + j, (i-1)*n + (j+1) % n
-                faces.append((p, p+n, q+n, q))
-    tip = len(verts)
     x, y, _ = drawing(1)
     verts.append((x, y, 0))
-    faces.extend((tip-n+j, tip, tip-n+(j+1) % n) for j in range(n))
+    faces = tapered_faces(rows, len(section))
     ob = mesh(col, name, verts, faces, bands[0][2])
     for _, _, mat in bands[1:]:
         ob.data.materials.append(mat)
-    ob.data.polygons.foreach_set('material_index', [0] + materials * (tip // n))
+    ob.data.polygons.foreach_set('material_index', [0] + materials * rows)
     ob.data.polygons[0].use_smooth = False
 
     def surface(t, a, lift):
         x, y, w, scale = frame(t)
         lo, hi, _ = next(band for band in bands if band[0] <= a <= band[1])
-        return x, y + a*w, scale * height(a, (a-lo)/(hi-lo)) + lift
+        return x, y + a * (1 - margin(a)) * w, scale * height(a, (a-lo)/(hi-lo)) + lift
 
     return surface
 

@@ -36,6 +36,7 @@ import bmesh
 from mathutils import Vector
 
 from shared.blender.exhibit import configure_preview, save_exhibit, studio_lighting
+from shared.blender.gallery import tapered_faces
 
 OUT = PROJECT / "output" / MODEL_DIR.relative_to(PROJECT)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -441,10 +442,10 @@ def build_blade():
     """Kiriha-zukuri / double-edged kissaki (`锋两刃造`) straight Tang saber blade."""
     nu = 150
     s_list = [1.0, 0.92, 0.62, 0.25, -0.15, -0.58, -0.88, -1.0]
-    ring = [(s, -1) for s in s_list] + [(s, 1) for s in reversed(s_list[1:-1])]
+    ring = [(s, -1) for s in s_list] + [(s, 1) for s in reversed(s_list[:-1])]
     nr = len(ring)
-    verts, faces = [], []
-    for i in range(nu + 1):
+    verts = []
+    for i in range(nu):
         u = i / nu
         x = BLADE_LEN * u
         zc = spine_z(u)
@@ -458,17 +459,14 @@ def build_blade():
                 single_y = ht * (0.98 - 0.14 * ((s - 0.25) / 0.75) ** 2)
             else:
                 t = max(0.0, (s + 1.0) / 1.25)
-                single_y = 0.00024 + (ht * 0.98 - 0.00024) * (t**0.92)
+                single_y = ht * 0.98 * t**0.92
             # Double-edged diamond section near the point (`锋两刃`).
-            sym_y = 0.00022 + (ht * 0.95 - 0.00022) * (1.0 - abs(s)) ** 0.95
+            # The two spine vertices stay distinct until the final tip.
+            sym_y = ht * (.015 if s == 1 else .95 * (1.0 - abs(s)) ** .95)
             y = sg * (single_y * (1.0 - dbl) + sym_y * dbl)
             verts.append((x, y, zc + tip_shift + s * hw))
-    for i in range(nu):
-        for j in range(nr):
-            k = (j + 1) % nr
-            faces.append((i * nr + j, (i + 1) * nr + j, (i + 1) * nr + k, i * nr + k))
-    faces.append(tuple(reversed(range(nr))))
-    faces.append(tuple(range(nu * nr, (nu + 1) * nr)))
+    verts.append((BLADE_LEN, 0, spine_z(1.0) + .0055))
+    faces = tapered_faces(nu, nr)
     make_mesh("盛唐大刀 · 锋两刃钢身", verts, faces, MAT_STEEL, smooth=True)
 
     # Silver-gilt collar (habaki / `吞口鎺`) hugging blade root snugly.
