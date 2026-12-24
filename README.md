@@ -1,6 +1,6 @@
 # WorldForge
 
-一座用代码搭起来的数字展馆，收进历史里、传说里，以及一切值得多看两眼的东西。
+一座用代码搭起来的三维数字展馆，收进历史里、传说里，以及一切值得多看两眼的东西。
 
 <table>
   <tr>
@@ -17,8 +17,8 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <a href="models/兵器馆/唐·陌刀/README.md">
-        <img src="assets/modao.webp" alt="唐·陌刀（复原）" width="100%">
+      <a href="models/兵器馆/明·绣春刀/README.md">
+        <img src="assets/xiuchun.webp" alt="明·绣春刀（复原）" width="100%">
       </a>
     </td>
     <td width="50%" align="center">
