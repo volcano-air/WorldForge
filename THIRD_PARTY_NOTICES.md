@@ -12,6 +12,14 @@
 
 The two identified outline-data blocks are distributed under CC BY-SA 3.0; they are excluded from the MIT grant. Redistribution of those blocks and of adaptations incorporating the licensed material must comply with the applicable attribution and ShareAlike terms. The surrounding original software code is licensed separately under MIT.
 
+## 如意金箍棒 · 十三字铭文
+
+`models/兵器馆/如意金箍棒/build.py` 的 `KAI` 数据只含铭文所用十三字的轮廓，由原字形采样为折线并重排至曲面。字形数据沿用下列授权，未随项目分发字型文件。
+
+- 數位發展部 2026 [CNS11643中文標準交換碼全字庫](https://data.gov.tw/dataset/5961)，全字庫正楷體 TW-Kai 11510.1。
+- 此開放資料依政府資料開放授權條款 (Open Government Data License) 進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。
+- [政府資料開放授權條款第1版](https://data.gov.tw/license)
+
 ## 其他参考
 
 各作品 README 中列出的馆藏资料与参考照片仅供外观观察。未将这些参考照片作为图像文件或贴图分发，参考链接不意味着获得原作之外的其他权利。各来源保留其原署名和许可。
