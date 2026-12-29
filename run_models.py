@@ -21,18 +21,33 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from shared.blender.launcher import discover_blender, launch, select_blender
+from run_demos import read_variants
 
 
 def find_scripts() -> list[Path]:
     return sorted(ROOT.glob("models/**/build.py"))
 
 
-def variant_status(script: Path) -> tuple[int, int]:
+def build_targets(script: Path) -> list[tuple[Path, list[str]]]:
+    """Expected .blend paths and the flags needed to build each one."""
     rel = script.parent.relative_to(ROOT / "models")
     out_dir = ROOT / "output" / "models" / rel
-    expected = 2 if "--restored" in script.read_text(encoding="utf-8") else 1
-    done = len(list(out_dir.glob("*.blend"))) if out_dir.is_dir() else 0
-    return done, expected
+    if "--restored" in script.read_text(encoding="utf-8"):
+        return [(out_dir / f"{rel.name}-现存版.blend", []),
+                (out_dir / f"{rel.name}-复原版.blend", ["--restored"])]
+    # Single builds may use a suffix (e.g. 秦王剑-复原版) or a bare title (祈年殿).
+    demo = ROOT / "demos" / rel / "build.py"
+    stem = read_variants(demo)[0]["stem"] if demo.is_file() else rel.name
+    return [(out_dir / f"{stem}.blend", [])]
+
+
+def is_complete(path: Path) -> bool:
+    return path.is_file() and path.stat().st_size > 0
+
+
+def variant_status(script: Path) -> tuple[int, int]:
+    targets = build_targets(script)
+    return sum(is_complete(path) for path, _ in targets), len(targets)
 
 
 def is_built(script: Path) -> bool:
@@ -55,14 +70,14 @@ def filter_scripts(scripts: list[Path], halls: list[str] | None, keywords: list[
     return result
 
 
-def run_exhibit(script: Path, blender: Path, preview: bool) -> int:
-    if preview:
-        source = script.read_text(encoding="utf-8")
-        arg_sets = [["--preview"]]
-        if "--restored" in source:
-            arg_sets.append(["--preview", "--restored"])
-        return launch(script, arg_sets, blender=blender)
+def run_exhibit(script: Path, blender: Path, preview: bool, missing_only: bool = False) -> int:
+    if preview or missing_only:
+        flag = "--preview" if preview else "--build-only"
+        arg_sets = [[flag, *extra] for path, extra in build_targets(script)
+                    if not missing_only or not is_complete(path)]
+        return launch(script, arg_sets, blender=blender) if arg_sets else 0
 
+    # Preserve each model's Python entry point and its own default build options.
     env = os.environ.copy()
     env["BLENDER_EXE"] = str(blender)
     result = subprocess.run(
@@ -115,7 +130,7 @@ def main() -> int:
     for idx, script in enumerate(scripts, 1):
         label = str(script.parent.relative_to(ROOT))
         print(f"[{idx}/{len(scripts)}] {label}", flush=True)
-        code = run_exhibit(script, blender, preview=args.preview)
+        code = run_exhibit(script, blender, preview=args.preview, missing_only=args.missing)
         if code != 0:
             failed.append((label, code))
             print(f"  -> 失败（退出码 {code}）\n", flush=True)

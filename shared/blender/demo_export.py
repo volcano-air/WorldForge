@@ -6,8 +6,7 @@
      - 配套导出模型：`glb/<stem>.glb`
   2. 忠实原 `.blend`：直采原场景灯光与环境生成 HDRI + `Shadow Catcher` 地面接触影，
      保留原渲染 UV（如 `Decoration UV`）与 `Object`/`Generated` 坐标，写入标准 glTF
-     `occlusionTexture` (`aoMap`)，并在 Three.js 端精确对齐 Blender 5.3 `config.ocio`
-     的 `AgX - Medium High Contrast`（AgX Log 绕 0.606 中灰做 contrast=1.2）及原生曝光。
+     `occlusionTexture` (`aoMap`)。从源场景的显示变换和 Look 采样三维 LUT，单独应用曝光。
   3. 界面统一极简：左上角原语言作品名 + 可选版本小标；底部一行操作提示（含 `Ctrl+左键`
      与右键平移）+ 毛玻璃胶囊 `允许穿入 | 复位 | 隐藏界面`（按 `H` / `Esc` 或右下角恢复）。
   4. 大面数展品（礼器、彩塑、建筑）自动按比例轻度减面以兼顾 60 FPS 与 15 MB 离线体积。
@@ -17,6 +16,8 @@ from __future__ import annotations
 import base64
 import json
 import math
+import struct
+import time
 import re
 from pathlib import Path
 
@@ -26,7 +27,7 @@ from mathutils import Matrix, Vector
 
 PROJECT = Path(__file__).resolve().parents[2]
 THREE_CACHE = PROJECT / "output" / "_cache" / "threejs-0.170.0"
-BACKDROP_KEYWORDS = ("背景", "backdrop", "无缝背景", "piazza · studio", "studio floor", "cyclorama", "衬底", "展台")
+BACKDROP_KEYWORDS = ("背景", "backdrop", "无缝背景", "piazza · studio", "studio floor", "cyclorama", "衬底", "展台", "摄影地坪")
 
 REQUIRED_THREE_FILES = (
     "three.module.min.js",
@@ -42,15 +43,25 @@ REQUIRED_DRACO_FILES = (
 )
 
 
+def _init_cycles():
+    # Factory reset can replace preferences. Enumerate once per scene.
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    try:
+        prefs.compute_device_type = "OPTIX"
+        prefs.refresh_devices()
+    except (TypeError, RuntimeError):
+        return "CPU"
+    if not any(d.type == "OPTIX" for d in prefs.devices):
+        prefs.compute_device_type = "NONE"
+        return "CPU"
+    for d in prefs.devices:
+        d.use = d.type == "OPTIX"
+    return "GPU"
+
+
 def _setup_cycles(scene, samples=32, denoise=False, raw=True, margin=8):
     scene.render.engine = "CYCLES"
-    prefs = bpy.context.preferences.addons["cycles"].preferences
-    prefs.compute_device_type = "OPTIX"
-    prefs.refresh_devices()
-    use_optix = any(d.type == "OPTIX" for d in prefs.devices)
-    for d in prefs.devices:
-        d.use = (d.type == "OPTIX") if use_optix else (d.type == "CPU")
-    scene.cycles.device = "GPU" if use_optix else "CPU"
+    scene.render.resolution_percentage = 100
     scene.cycles.samples = samples
     scene.cycles.use_denoising = denoise
     if raw:
@@ -70,9 +81,8 @@ def _is_backdrop(obj, max_dim_cutoff=80.0):
     for slot in getattr(obj, "material_slots", []):
         if slot.material and any(k in slot.material.name.lower() for k in BACKDROP_KEYWORDS):
             return True
-    if max(obj.dimensions) > max_dim_cutoff:
-        return True
-    return False
+    # Each exhibit sets this cutoff in its original scene units.
+    return max(obj.dimensions) > max_dim_cutoff
 
 
 def _save_image_np(rgba_linear, res_w, res_h, out_path, is_srgb=True, fmt="PNG"):
@@ -86,7 +96,7 @@ def _save_image_np(rgba_linear, res_w, res_h, out_path, is_srgb=True, fmt="PNG")
     out_img.pixels.foreach_set(arr.ravel())
     out_img.filepath_raw = str(out_path)
     out_img.file_format = fmt
-    out_img.save()
+    out_img.save(quality=98)
     bpy.data.images.remove(out_img)
 
 
@@ -107,7 +117,7 @@ def _is_transmissive_mat(mat):
         return False
     tr = bsdf.inputs.get("Transmission Weight")
     al = bsdf.inputs.get("Alpha")
-    return bool((tr and (tr.is_linked or tr.default_value > 0.1)) or (al and (al.is_linked or al.default_value < 0.95)))
+    return bool((tr and (tr.is_linked or tr.default_value > 0.0)) or (al and (al.is_linked or al.default_value < 0.95)))
 
 
 def _is_sheen_mat(mat):
@@ -117,38 +127,7 @@ def _is_sheen_mat(mat):
     if not bsdf:
         return False
     sw = bsdf.inputs.get("Sheen Weight")
-    return bool(sw and (sw.is_linked or sw.default_value > 0.05))
-
-
-def _sample_sheen_params(objs):
-    weights, roughs, tints = [], [], []
-    seen = set()
-    for o in objs:
-        for slot in o.material_slots:
-            m = slot.material
-            if not m or m.name in seen or not m.use_nodes:
-                continue
-            seen.add(m.name)
-            w = _sample_material_socket(m, "Sheen Weight", 0.0)
-            if isinstance(w, tuple):
-                w = w[0]
-            if w <= 0.01:
-                continue
-            r = _sample_material_socket(m, "Sheen Roughness", 0.5)
-            if isinstance(r, tuple):
-                r = r[0]
-            t = _sample_material_socket(m, "Sheen Tint", (0.5, 0.5, 0.5))
-            if isinstance(t, (int, float)):
-                t = (float(t), float(t), float(t))
-            weights.append(float(np.clip(w, 0.0, 1.0)))
-            roughs.append(float(np.clip(r, 0.05, 1.0)))
-            tints.append(tuple(float(np.clip(c, 0.0, 1.0)) for c in t[:3]))
-    if not weights:
-        return 0.0, 0.5, None
-    mean_w = sum(weights) / len(weights)
-    mean_r = sum(roughs) / len(roughs)
-    mean_t = tuple(sum(c[i] for c in tints) / len(tints) for i in range(3))
-    return mean_w, mean_r, mean_t
+    return bool(sw and (sw.is_linked or sw.default_value > 0.01))
 
 
 def _is_position_specific_mat(mat):
@@ -156,37 +135,28 @@ def _is_position_specific_mat(mat):
     if not mat or not mat.use_nodes:
         return False
     nt = mat.node_tree
-    if any(n.type in ("TEX_IMAGE", "TEX_GRADIENT", "SEPXYZ", "TEX_WAVE", "TEX_MAGIC", "TEX_BRICK", "TEX_CHECKER") for n in nt.nodes):
+    if any(n.type in ("UVMAP", "TANGENT", "TEX_IMAGE", "TEX_GRADIENT", "SEPXYZ",
+                      "TEX_WAVE", "TEX_MAGIC", "TEX_BRICK", "TEX_CHECKER") for n in nt.nodes):
         return True
+    for n in nt.nodes:
+        if n.type == "MAPPING":
+            scale = n.inputs.get("Scale")
+        elif n.type == "VECT_MATH" and n.operation in {"MULTIPLY", "DIVIDE"}:
+            scale = n.inputs[1]
+        else:
+            continue
+        if scale and not scale.is_linked and np.ptp(np.abs(scale.default_value)) > 1e-4:
+            return True
     return any(l.from_node.type == "TEX_COORD" and l.from_socket.name in ("UV", "Generated") for l in nt.links)
-
-
-def _sample_coat_params(objs):
-    weights, roughs = [], []
-    seen = set()
-    for o in objs:
-        for slot in o.material_slots:
-            m = slot.material
-            if not m or m.name in seen or not m.use_nodes:
-                continue
-            seen.add(m.name)
-            w = _sample_material_socket(m, "Coat Weight", 0.0)
-            if isinstance(w, tuple):
-                w = w[0]
-            if w <= 0.01:
-                continue
-            r = _sample_material_socket(m, "Coat Roughness", 0.03)
-            if isinstance(r, tuple):
-                r = r[0]
-            weights.append(float(np.clip(w, 0.0, 1.0)))
-            roughs.append(float(np.clip(r, 0.0, 1.0)))
-    if not weights:
-        return 0.0, 0.03
-    return sum(weights) / len(weights), sum(roughs) / len(roughs)
 
 
 def _apply_principled_extras(src_mat, dst_bsdf):
     """Preserve Coat, Sheen, and Transmission properties from source Principled BSDF."""
+    if _is_transmissive_mat(src_mat):
+        for prop, low, high in (("Transmission Weight", 0.0, 1.0), ("IOR", 1.0, 3.0), ("Alpha", 0.0, 1.0)):
+            if prop in dst_bsdf.inputs:
+                value = _sample_material_socket(src_mat, prop, dst_bsdf.inputs[prop].default_value)
+                dst_bsdf.inputs[prop].default_value = float(np.clip(np.mean(value), low, high))
     cw = _sample_material_socket(src_mat, "Coat Weight", 0.0)
     if isinstance(cw, tuple):
         cw = cw[0]
@@ -212,47 +182,6 @@ def _apply_principled_extras(src_mat, dst_bsdf):
             st = (float(st), float(st), float(st))
         if "Sheen Tint" in dst_bsdf.inputs:
             dst_bsdf.inputs["Sheen Tint"].default_value = (*tuple(float(np.clip(c, 0.0, 1.0)) for c in st[:3]), 1.0)
-
-
-def _simplify_glass_materials(objs):
-    seen = {}
-    for o in objs:
-        for slot in o.material_slots:
-            m = slot.material
-            if not m:
-                continue
-            if m.name in seen:
-                slot.material = seen[m.name]
-                continue
-            col = _sample_material_socket(m, "Base Color", (0.75, 0.85, 0.90))
-            if isinstance(col, (int, float)):
-                col = (float(col), float(col), float(col))
-            rgh = _sample_material_socket(m, "Roughness", 0.08)
-            if isinstance(rgh, tuple):
-                rgh = rgh[0]
-            tr = _sample_material_socket(m, "Transmission Weight", 0.85)
-            if isinstance(tr, tuple):
-                tr = tr[0]
-            ior = _sample_material_socket(m, "IOR", 1.5)
-            if isinstance(ior, tuple):
-                ior = ior[0]
-            al = _sample_material_socket(m, "Alpha", 1.0)
-            if isinstance(al, tuple):
-                al = al[0]
-            nm = bpy.data.materials.new(f"wf_glass_{m.name}")
-            nm.use_nodes = True
-            bsdf = next(n for n in nm.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
-            bsdf.inputs["Base Color"].default_value = (*col[:3], 1.0)
-            bsdf.inputs["Roughness"].default_value = float(np.clip(rgh, 0.02, 0.65))
-            if "Transmission Weight" in bsdf.inputs:
-                bsdf.inputs["Transmission Weight"].default_value = float(np.clip(tr, 0.0, 1.0))
-            if "IOR" in bsdf.inputs:
-                bsdf.inputs["IOR"].default_value = float(np.clip(ior, 1.0, 2.5))
-            if al < 0.99:
-                bsdf.inputs["Alpha"].default_value = float(np.clip(al, 0.05, 1.0))
-            _apply_principled_extras(m, bsdf)
-            seen[m.name] = nm
-            slot.material = nm
 
 
 def _eval_node_value(node, nt, fallback, depth=0):
@@ -297,7 +226,7 @@ def _eval_node_value(node, nt, fallback, depth=0):
 
 
 def _sample_material_socket(mat, socket_name, fallback):
-    """Evaluate a representative average value for fast per-material architectural export."""
+    """Approximate linked controls that glTF stores as scalar or color factors."""
     if not mat or not mat.use_nodes:
         return fallback
     nt = mat.node_tree
@@ -313,38 +242,35 @@ def _sample_material_socket(mat, socket_name, fallback):
     return _eval_node_value(sock.links[0].from_node, nt, fallback)
 
 
-def _simplify_materials_for_architecture(objs):
-    """Preserve every distinct architectural material with clean BSDF values (crisp edges, tiny size)."""
-    seen = {}
-    for o in objs:
-        for slot in o.material_slots:
-            m = slot.material
-            if not m:
-                continue
-            if m.name in seen:
-                slot.material = seen[m.name]
-                continue
-            col = _sample_material_socket(m, "Base Color", (0.65, 0.62, 0.56))
-            if isinstance(col, float):
-                col = (col, col, col)
-            met = _sample_material_socket(m, "Metallic", 0.0)
-            if isinstance(met, tuple):
-                met = met[0]
-            rgh = _sample_material_socket(m, "Roughness", 0.55)
-            if isinstance(rgh, tuple):
-                rgh = rgh[0]
-            nm = bpy.data.materials.new(f"wf_{m.name}")
-            nm.use_nodes = True
-            bsdf = next(n for n in nm.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
-            bsdf.inputs["Base Color"].default_value = (*col[:3], 1.0)
-            bsdf.inputs["Metallic"].default_value = float(np.clip(met, 0.0, 1.0))
-            bsdf.inputs["Roughness"].default_value = float(np.clip(rgh, 0.06, 0.96))
-            seen[m.name] = nm
-            slot.material = nm
+def _constant_material(src):
+    """Retain optical properties when a material does not need a baked texture."""
+    mat = bpy.data.materials.new(f"wf_{src.name}")
+    mat.use_nodes = True
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    color = _sample_material_socket(src, "Base Color", (0.65, 0.62, 0.56))
+    if isinstance(color, (int, float)):
+        color = (color,) * 3
+    bsdf.inputs["Base Color"].default_value = (*color[:3], 1.0)
+    for name, default in (("Metallic", 0.0), ("Roughness", 0.55)):
+        value = _sample_material_socket(src, name, default)
+        bsdf.inputs[name].default_value = float(np.clip(np.mean(value), 0.0, 1.0))
+    _apply_principled_extras(src, bsdf)
+    return mat
+
+
+def _simplify_materials(objs):
+    # Snapshot originals first. A shared mesh may already have been rebound
+    # through another instance by the time we visit its material slots.
+    materials = {slot.material for obj in objs for slot in obj.material_slots if slot.material}
+    replacements = {m: _constant_material(m) for m in materials}
+    for obj in objs:
+        for slot in obj.material_slots:
+            if slot.material in replacements:
+                slot.material = replacements[slot.material]
 
 
 def _decimate_to_budget(objs, target_verts, min_verts_to_touch=1200, min_ratio=0.05, protect_keywords=()):
-    """Proportionally decimate only heavy unique mesh datablocks to keep total verts <= target_verts."""
+    """Reduce large unique meshes toward a soft budget, keeping protected details."""
     total = sum(len(o.data.vertices) for o in objs)
     if total <= target_verts:
         return total
@@ -381,74 +307,102 @@ def _decimate_to_budget(objs, target_verts, min_verts_to_touch=1200, min_ratio=0
     return after
 
 
-def _capture_studio_hdr(blend_path, hdr_path, max_dim_cutoff, undo_root_name=None, probe_z=0.0):
-    bpy.ops.wm.open_mainfile(filepath=str(blend_path))
-    s = bpy.context.scene
-    root_empty = bpy.data.objects.get(undo_root_name) if undo_root_name else None
-    inv_root = root_empty.matrix_world.inverted() if root_empty else Matrix.Identity(4)
+def _pixels(img):
+    # Avoid creating millions of Python floats for every atlas channel.
+    w, h = img.size
+    data = np.empty((h, w, 4), dtype=np.float32)
+    img.pixels.foreach_get(data.ravel())
+    return data
 
-    for o in s.objects:
-        if o.type in ("MESH", "CURVE"):
-            o.hide_render = True
-        elif o.type == "LIGHT":
-            o.visible_camera = True
-            if root_empty:
-                o.matrix_world = inv_root @ o.matrix_world
 
-    # Ensure environment background shader (not neutral camera backdrop) feeds the HDRI
+def _view_lut(scene, work_dir, size=33):
+    """Sample Blender's actual display transform (including its Look) in log RGB."""
+    values = np.exp2(np.linspace(0, 20, size, dtype=np.float32)) - 1
+    values /= 256
+    data = np.ones((size, size, size, 4), dtype=np.float32)
+    data[..., 0] = values
+    data[..., 1] = values[:, None]
+    data[..., 2] = values[:, None, None]
+    tile = bpy.data.images.new("_wf_view", width=size * size, height=size, float_buffer=True)
+    tile.pixels.foreach_set(data.ravel())
+    # The renderer applies EV separately to the input, just like Blender.
+    rs = scene.render
+    ev, dither = scene.view_settings.exposure, rs.dither_intensity
+    settings = rs.image_settings
+    settings.file_format = "PNG"
+    settings.color_mode = "RGB"
+    settings.color_depth = "8"
+    path = work_dir / "view_lut.png"
+    try:
+        scene.view_settings.exposure = 0.0
+        rs.dither_intensity = 0.0
+        tile.save_render(str(path), scene=scene)
+        return base64.b64encode(path.read_bytes()).decode("ascii")
+    finally:
+        scene.view_settings.exposure = ev
+        rs.dither_intensity = dither
+        bpy.data.images.remove(tile)
+
+
+def _capture_studio_hdr(s, hdr_path, frame, probe_z=0.0, exclude_sun=False):
+    """Probe without destroying or reopening the source scene."""
+    hidden = {o: o.hide_render for o in s.objects if o.type in ("MESH", "CURVE", "FONT", "SURFACE")
+              or (exclude_sun and o.type == "LIGHT" and o.data.type == "SUN")}
+    lights = {o: o.visible_camera for o in s.objects if o.type == "LIGHT"}
+    surface = original = None
     if s.world and s.world.use_nodes:
         nt = s.world.node_tree
-        out_w = next((n for n in nt.nodes if n.type == "OUTPUT_WORLD"), None)
-        bgs = [n for n in nt.nodes if n.type == "BACKGROUND"]
-        if out_w and len(bgs) >= 2:
-            # Prefer the non-camera-ray lighting shader connected to MixShader input[1]
-            surf_src = out_w.inputs["Surface"].links[0].from_node if out_w.inputs["Surface"].is_linked else None
-            env_bg = None
-            if surf_src and surf_src.type == "MIX_SHADER" and surf_src.inputs[1].is_linked:
-                cand = surf_src.inputs[1].links[0].from_node
-                if cand.type == "BACKGROUND":
-                    env_bg = cand
-            if env_bg is None:
-                env_bg = max(bgs, key=lambda n: (n.inputs["Strength"].default_value, sum(n.inputs["Color"].default_value[:3])))
-            nt.links.new(env_bg.outputs["Background"], out_w.inputs["Surface"])
-
-    _setup_cycles(s, samples=24, denoise=False, raw=True)
-    cam_d = bpy.data.cameras.new("EnvCam")
-    cam_d.type = "PANO"
-    cam_d.panorama_type = "EQUIRECTANGULAR"
-    cam_o = bpy.data.objects.new("EnvCam", cam_d)
-    s.collection.objects.link(cam_o)
-    cam_o.location = (0.0, 0.0, probe_z)
-    cam_o.rotation_euler = (math.pi / 2, 0, -math.pi / 2)
-    s.camera = cam_o
-    s.render.resolution_x = 1024
-    s.render.resolution_y = 512
-    s.render.image_settings.file_format = "HDR"
-    s.render.filepath = str(hdr_path)
-    bpy.ops.render.render(write_still=True)
-    # Clamp extreme lamp-proximity firefly spikes (e.g. Pantheon 20,480 spike) without crushing normal studio HDRIs!
-    im_h = bpy.data.images.load(str(hdr_path))
-    px_h = np.array(im_h.pixels[:], dtype=np.float32).reshape((-1, 4))
-    if float(px_h[:, :3].max()) > 25.0:
-        px_h[:, :3] = np.clip(px_h[:, :3], 0.0, 4.5)
-        if float(px_h[:, :3].mean()) > 1.0:
-            px_h[:, :3] *= 0.45
-        im_h.pixels.foreach_set(px_h.ravel())
-        im_h.filepath_raw = str(hdr_path)
-        im_h.file_format = "HDR"
-        im_h.save()
-    bpy.data.images.remove(im_h)
+        output = nt.get_output_node("CYCLES")
+        if output:
+            surface = output.inputs["Surface"]
+            if surface.is_linked:
+                mix = surface.links[0].from_node
+                if mix.type == "MIX_SHADER" and mix.inputs[0].is_linked and mix.inputs[1].is_linked:
+                    factor = mix.inputs[0].links[0].from_socket
+                    if factor.node.type == "LIGHT_PATH" and factor.name == "Is Camera Ray":
+                        original = surface.links[0].from_socket
+                        nt.links.new(mix.inputs[1].links[0].from_socket, surface)
+    previous_camera, transparent = s.camera, s.render.film_transparent
+    cam = bpy.data.cameras.new("EnvCam")
+    probe = bpy.data.objects.new("EnvCam", cam)
+    s.collection.objects.link(probe)
+    try:
+        for obj in hidden:
+            obj.hide_render = True
+        for obj in lights:
+            obj.visible_camera = True
+        _setup_cycles(s, samples=24)
+        cam.type = "PANO"
+        cam.panorama_type = "EQUIRECTANGULAR"
+        probe.location = frame @ Vector((0, 0, probe_z))
+        probe.rotation_euler = (frame.to_quaternion() @ Matrix.Rotation(-math.pi/2, 3, "Z").to_quaternion()
+                                @ Matrix.Rotation(math.pi/2, 3, "X").to_quaternion()).to_euler()
+        s.camera = probe
+        s.render.resolution_x, s.render.resolution_y = 1024, 512
+        s.render.film_transparent = False
+        s.render.image_settings.file_format = "HDR"
+        s.render.filepath = str(hdr_path)
+        # RGBE is linear HDR. A bright softbox is not a reason to clip all emitters.
+        bpy.ops.render.render(write_still=True)
+    finally:
+        s.camera, s.render.film_transparent = previous_camera, transparent
+        bpy.data.objects.remove(probe, do_unlink=True)
+        bpy.data.cameras.remove(cam)
+        for obj, flag in hidden.items():
+            obj.hide_render = flag
+        for obj, flag in lights.items():
+            obj.visible_camera = flag
+        if original is not None:
+            nt.links.new(original, surface)
 
 
 def _add_planar_bake_uv_preserving_orig(obj, orig_uv_name="Decoration UV"):
     mesh = obj.data
-    dec_uv = mesh.uv_layers[orig_uv_name]
-    dec_uv.active_render = True
     if "BakeUV" in mesh.uv_layers:
         mesh.uv_layers.remove(mesh.uv_layers["BakeUV"])
     bake_uv = mesh.uv_layers.new(name="BakeUV")
     bake_uv.active = True
-    dec_uv.active_render = True
+    mesh.uv_layers[orig_uv_name].active_render = True
 
     coords = np.array([v.co[:] for v in mesh.vertices], dtype=np.float64)
     xs, ys = coords[:, 0], coords[:, 1]
@@ -474,25 +428,37 @@ def _pin_uv_nodes(mats, uv_name):
         if not mat or not mat.use_nodes:
             continue
         nt = mat.node_tree
-        uv_links = [
-            (l.from_node, l.to_socket)
-            for l in list(nt.links)
-            if l.from_node.type == "TEX_COORD" and l.from_socket.name == "UV"
-        ]
-        if not uv_links:
+        uv_links = [(l.from_socket, l.to_socket) for l in nt.links
+                    if l.from_node.type == "TEX_COORD" and l.from_socket.name == "UV"]
+        implicit = [n.inputs["Vector"] for n in nt.nodes
+                    if n.type == "TEX_IMAGE" and not n.inputs["Vector"].is_linked]
+        if not (uv_links or implicit):
             continue
         uv_node = nt.nodes.new("ShaderNodeUVMap")
         uv_node.uv_map = uv_name
-        for src, dst in uv_links:
-            old_link = next((l for l in nt.links if l.from_node == src and l.to_socket == dst), None)
-            if old_link:
-                nt.links.remove(old_link)
+        for dst in [d for _, d in uv_links] + implicit:
             nt.links.new(uv_node.outputs["UV"], dst)
-        cleanup.append((nt, uv_node))
+        cleanup.append((nt, uv_node, uv_links))
     return cleanup
 
 
-def _bake_socket_raw(obj, mats, socket_name, res_w, res_h, samples=4, margin=8, fallback=(0.5, 0.5, 0.5)):
+def _restore_uv_nodes(cleanup):
+    for nt, node, links in cleanup:
+        nt.nodes.remove(node)
+        for src, dst in links:
+            nt.links.new(src, dst)
+
+
+def _bake_surface_map(obj, mats, res_w, res_h, samples=4, margin=8, *, packed=False):
+    """Bake linear color or both scalar PBR channels in one non-color emission pass."""
+    if len(mats) == 1 and mats[0].use_nodes:
+        bsdf = next((n for n in mats[0].node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf:
+            names = ("Roughness", "Metallic") if packed else ("Base Color",)
+            sockets = [bsdf.inputs[name] for name in names]
+            if all(not sock.is_linked for sock in sockets):
+                rgba = (1, *(s.default_value for s in sockets), 1) if packed else (*sockets[0].default_value[:3], 1)
+                return np.broadcast_to(np.asarray(rgba, dtype=np.float32), (res_h, res_w, 4))
     bpy.context.scene.cycles.samples = samples
     img = bpy.data.images.new("_wf_bk", width=res_w, height=res_h, alpha=False, float_buffer=True)
     img.colorspace_settings.name = "Non-Color"
@@ -512,17 +478,23 @@ def _bake_socket_raw(obj, mats, socket_name, res_w, res_h, samples=4, margin=8, 
             continue
         orig = out_node.inputs["Surface"].links[0].from_socket if out_node.inputs["Surface"].is_linked else None
         emit = nt.nodes.new("ShaderNodeEmission")
-        sock = bsdf.inputs.get(socket_name)
-        if sock and sock.is_linked:
-            nt.links.new(sock.links[0].from_socket, emit.inputs["Color"])
-        elif sock:
-            v = sock.default_value
-            if isinstance(v, (float, int)):
-                emit.inputs["Color"].default_value = (float(v), float(v), float(v), 1.0)
-            else:
-                emit.inputs["Color"].default_value = (float(v[0]), float(v[1]), float(v[2]), 1.0)
+        combine = None
+        if packed:
+            combine = nt.nodes.new("ShaderNodeCombineColor")
+            combine.inputs[0].default_value = 1.0
+            for idx, name in enumerate(("Roughness", "Metallic"), start=1):
+                sock = bsdf.inputs[name]
+                if sock.is_linked:
+                    nt.links.new(sock.links[0].from_socket, combine.inputs[idx])
+                else:
+                    combine.inputs[idx].default_value = sock.default_value
+            nt.links.new(combine.outputs[0], emit.inputs["Color"])
         else:
-            emit.inputs["Color"].default_value = (*fallback, 1.0)
+            sock = bsdf.inputs["Base Color"]
+            if sock.is_linked:
+                nt.links.new(sock.links[0].from_socket, emit.inputs["Color"])
+            else:
+                emit.inputs["Color"].default_value = sock.default_value
         nt.links.new(emit.outputs["Emission"], out_node.inputs["Surface"])
         tex = nt.nodes.new("ShaderNodeTexImage")
         tex.image = img
@@ -530,14 +502,16 @@ def _bake_socket_raw(obj, mats, socket_name, res_w, res_h, samples=4, margin=8, 
             n.select = False
         tex.select = True
         nt.nodes.active = tex
-        saved.append((nt, out_node, orig, emit, tex))
+        saved.append((nt, out_node, orig, emit, tex, combine))
 
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
     bpy.ops.object.bake(type="EMIT", margin=margin, use_clear=True)
-    px = np.array(img.pixels[:], dtype=np.float32).reshape((res_h, res_w, 4))
-    for nt, out_node, orig, emit, tex in saved:
+    px = _pixels(img)
+    for nt, out_node, orig, emit, tex, combine in saved:
+        if combine:
+            nt.nodes.remove(combine)
         if orig:
             nt.links.new(orig, out_node.inputs["Surface"])
         nt.nodes.remove(emit)
@@ -573,7 +547,7 @@ def _bake_normal_and_ao(obj, mats, res_w, res_h, margin=8, ao_samples=20, bake_a
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
     bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT", margin=margin, use_clear=True)
-    px_n = np.array(img_n.pixels[:], dtype=np.float32).reshape((res_h, res_w, 4))
+    px_n = _pixels(img_n)
     for nt, tex in tns:
         nt.nodes.remove(tex)
     for n, old_s in ao_saved:
@@ -599,7 +573,7 @@ def _bake_normal_and_ao(obj, mats, res_w, res_h, margin=8, ao_samples=20, bake_a
         nt.nodes.active = tex
         tns.append((nt, tex))
     bpy.ops.object.bake(type="AO", margin=margin, use_clear=True)
-    px_ao = np.array(img_ao.pixels[:], dtype=np.float32).reshape((res_h, res_w, 4))
+    px_ao = _pixels(img_ao)
     for nt, tex in tns:
         nt.nodes.remove(tex)
     bpy.data.images.remove(img_ao)
@@ -652,7 +626,40 @@ def _make_baked_pbr_mat(name, col_path, orm_path, nrm_path, sheen=0.0, sheen_rou
     return mat
 
 
+def _save_webp(source, path, quality):
+    """Keep the original image available for a lower-quality retry."""
+    im = source.copy()
+    try:
+        # A file-backed image may still be lazy. Load before switching the path.
+        if not all(im.size):
+            raise ValueError(f"Cannot read texture: {im.filepath_raw}")
+        im.filepath_raw, im.file_format = str(path), "WEBP"
+        im.save(quality=quality)
+    finally:
+        bpy.data.images.remove(im)
+
+
+def _share_atlas_webp(materials):
+    # Blender can embed ready-made WebP files directly. Otherwise it encodes
+    # the entire atlas for every finish before deduplicating identical images.
+    images = {}
+    for material in materials:
+        for node in material.node_tree.nodes:
+            if node.type != "TEX_IMAGE" or not node.image:
+                continue
+            source = node.image
+            if source not in images:
+                path = Path(source.filepath_raw).with_suffix(".webp")
+                _save_webp(source, path, 95)
+                image = bpy.data.images.load(str(path))
+                image.colorspace_settings.name = source.colorspace_settings.name
+                images[source] = image
+            node.image = images[source]
+
+
 def _bake_atlas_group(objs, work_dir, tag, res_w, res_h, margin=8, ao_samples=20, island_margin=0.006, sheen=0.0, sheen_rough=0.5, sheen_tint=None, coat=0.0, coat_rough=0.03):
+    if objs[0].data.users > 1:
+        objs[0].data = objs[0].data.copy()
     if len(objs) > 1:
         bpy.ops.object.select_all(action="DESELECT")
         for o in objs:
@@ -664,22 +671,15 @@ def _bake_atlas_group(objs, work_dir, tag, res_w, res_h, margin=8, ao_samples=20
     if len(obj.data.polygons) > 15000 and island_margin > 0.002:
         island_margin = 0.0018
         margin = min(margin, 4)
-    # Preserve existing primary UV if procedural nodes explicitly read UV
-    uses_uv = any(
-        l.from_node.type == "TEX_COORD" and l.from_socket.name == "UV"
-        for m in mats if m and m.use_nodes for l in m.node_tree.links
-    )
-    orig_uv_name = obj.data.uv_layers[0].name if (uses_uv and obj.data.uv_layers) else None
+    # Preserve both explicit UVMap inputs and the original implicit image coordinates.
+    layers = obj.data.uv_layers
+    original = next((layer for layer in layers if layer.active_render), layers.active)
+    orig_uv_name = original.name if original else None
+    bake = layers.new(name="BakeUV", do_init=False)
+    bake.active = True
     if orig_uv_name:
-        obj.data.uv_layers[orig_uv_name].active_render = True
-        if "BakeUV" in obj.data.uv_layers:
-            obj.data.uv_layers.remove(obj.data.uv_layers["BakeUV"])
-        obj.data.uv_layers.new(name="BakeUV").active = True
-        obj.data.uv_layers[orig_uv_name].active_render = True
-    else:
-        while len(obj.data.uv_layers) > 0:
-            obj.data.uv_layers.remove(obj.data.uv_layers[0])
-        obj.data.uv_layers.new(name="UVMap")
+        layers[orig_uv_name].active_render = True
+    bake_name = bake.name
 
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
@@ -691,59 +691,101 @@ def _bake_atlas_group(objs, work_dir, tag, res_w, res_h, margin=8, ao_samples=20
 
     cleanup = _pin_uv_nodes(mats, orig_uv_name) if orig_uv_name else []
     print(f"  BAKE [{tag} {res_w}x{res_h}] mats={len(mats)} island_margin={island_margin} preserve_uv={orig_uv_name}", flush=True)
-    px_col = _bake_socket_raw(obj, mats, "Base Color", res_w, res_h, samples=4, margin=margin)
-    px_rgh = _bake_socket_raw(obj, mats, "Roughness", res_w, res_h, samples=4, margin=margin, fallback=(0.45, 0.45, 0.45))
-    px_met = _bake_socket_raw(obj, mats, "Metallic", res_w, res_h, samples=4, margin=margin, fallback=(0.0, 0.0, 0.0))
+    px_col = _bake_surface_map(obj, mats, res_w, res_h, margin=margin)
+    px_rm = _bake_surface_map(obj, mats, res_w, res_h, margin=margin, packed=True)
     px_nrm, px_ao = _bake_normal_and_ao(obj, mats, res_w, res_h, margin=margin, ao_samples=ao_samples)
-    for nt, nd in cleanup:
-        nt.nodes.remove(nd)
+    _restore_uv_nodes(cleanup)
 
     ao_r = np.clip(px_ao[:, :, 0:1], 0.25, 1.0)
     orm = np.ones((res_h, res_w, 4), dtype=np.float32)
     orm[:, :, 0] = ao_r[:, :, 0]
-    orm[:, :, 1] = np.clip(px_rgh[:, :, 0], 0.04, 0.98)
-    orm[:, :, 2] = np.clip(px_met[:, :, 0], 0.0, 1.0)
+    orm[:, :, 1] = np.clip(px_rm[:, :, 1], 0.04, 0.98)
+    orm[:, :, 2] = np.clip(px_rm[:, :, 2], 0.0, 1.0)
     c_p, o_p, n_p = work_dir / f"{tag}_col.jpg", work_dir / f"{tag}_orm.png", work_dir / f"{tag}_nrm.png"
     _save_image_np(px_col, res_w, res_h, c_p, is_srgb=True, fmt="JPEG")
     _save_image_np(orm, res_w, res_h, o_p, is_srgb=False, fmt="PNG")
     _save_image_np(px_nrm, res_w, res_h, n_p, is_srgb=False, fmt="PNG")
 
-    if orig_uv_name:
-        obj.data.uv_layers.remove(obj.data.uv_layers[orig_uv_name])
-        obj.data.uv_layers["BakeUV"].name = "UVMap"
-        obj.data.uv_layers["UVMap"].active = True
-        obj.data.uv_layers["UVMap"].active_render = True
-    mat = _make_baked_pbr_mat(f"{tag}_baked", c_p, o_p, n_p, sheen=sheen, sheen_rough=sheen_rough, sheen_tint=sheen_tint, coat=coat, coat_rough=coat_rough)
-    obj.data.materials.clear()
-    obj.data.materials.append(mat)
+    for name in list(layers.keys()):
+        if name != bake_name:
+            layers.remove(layers[name])
+    layers[bake_name].name = "UVMap"
+    layers["UVMap"].active = layers["UVMap"].active_render = True
+    # Separate only the optical finishes. All variants share this atlas.
+    base = _make_baked_pbr_mat(f"{tag}_baked", c_p, o_p, n_p, sheen=sheen, sheen_rough=sheen_rough,
+                               sheen_tint=sheen_tint, coat=coat, coat_rough=coat_rough)
+    variants = {None: base}
+    finishes = []
+    remap = []
+    for slot in obj.material_slots:
+        src = slot.material
+        if src not in variants:
+            mat = base
+            if (_is_transmissive_mat(src) or _is_sheen_mat(src)
+                    or np.mean(_sample_material_socket(src, "Coat Weight", 0.0)) > 0.01):
+                mat = base.copy()
+                bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+                _apply_principled_extras(src, bsdf)
+            variants[src] = mat
+        if variants[src] not in finishes:
+            finishes.append(variants[src])
+        remap.append(finishes.index(variants[src]))
+    if finishes:
+        mesh = obj.data
+        indices = np.empty(len(mesh.polygons), np.int32)
+        mesh.polygons.foreach_get("material_index", indices)
+        mesh.materials.clear()
+        for mat in finishes:
+            mesh.materials.append(mat)
+        mesh.polygons.foreach_set("material_index", np.asarray(remap, np.int32)[indices])
+        if len(finishes) > 1:
+            _share_atlas_webp(finishes)
     return obj
 
 
 def _assign_box_uv(objs, uv_scale=1.0):
-    """Continuous world-axis triplanar box UV (zero island splitting bloat!)."""
+    """Project in world space, or in scaled local space for linked instances."""
+    instances = {}
+    shared = {o.data for o in objs if o.data.users > 1}
     for o in objs:
         mesh = o.data
-        if mesh.uv_layers:
-            while len(mesh.uv_layers) > 0:
-                mesh.uv_layers.remove(mesh.uv_layers[0])
-        uv_data = mesh.uv_layers.new(name="UVMap").data
+        if not mesh.polygons:
+            continue
         mw = o.matrix_world
-        rot3 = mw.to_3x3()
-        for poly in mesh.polygons:
-            wn = rot3 @ poly.normal
-            ax, ay, az = abs(wn.x), abs(wn.y), abs(wn.z)
-            for li in poly.loop_indices:
-                p = mw @ mesh.vertices[mesh.loops[li].vertex_index].co
-                if az >= ax and az >= ay:
-                    uv_data[li].uv = (float(p.x * uv_scale), float(p.y * uv_scale))
-                elif ax >= ay:
-                    uv_data[li].uv = (float(p.y * uv_scale), float(p.z * uv_scale))
-                else:
-                    uv_data[li].uv = (float(p.x * uv_scale), float(p.z * uv_scale))
+        if mesh in shared:
+            # Sharing UVs in *world* space would make the last object's transform
+            # win. Preserve instancing for equal scales and isolate non-tile users.
+            scale = tuple(round(x, 6) for x in mw.to_scale())
+            key = (mesh, scale)
+            if key in instances:
+                o.data = instances[key]
+                continue
+            mw = Matrix.Diagonal((*scale, 1))
+            o.data = mesh = instances[key] = mesh.copy()
+        while mesh.uv_layers:
+            mesh.uv_layers.remove(mesh.uv_layers[0])
+        layer = mesh.uv_layers.new(name="UVMap", do_init=False)
+        # Vectorize the hot per-loop path. Nonuniform scales require inverse-transpose normals.
+        xyz = np.empty((len(mesh.vertices), 3), np.float32)
+        normals = np.empty((len(mesh.polygons), 3), np.float32)
+        counts = np.empty(len(mesh.polygons), np.int32)
+        indices = np.empty(len(mesh.loops), np.int32)
+        mesh.vertices.foreach_get("co", xyz.ravel())
+        mesh.polygons.foreach_get("normal", normals.ravel())
+        mesh.polygons.foreach_get("loop_total", counts)
+        mesh.loops.foreach_get("vertex_index", indices)
+        transform = np.asarray(mw, dtype=np.float32)
+        xyz = (xyz @ transform[:3, :3].T + transform[:3, 3]) * uv_scale
+        normals = normals @ np.asarray(mw.to_3x3().inverted_safe(), dtype=np.float32)
+        axis = np.repeat(np.abs(normals).argmax(axis=1), counts)
+        uv = np.empty((len(indices), 2), np.float32)
+        uv[:, 0] = xyz[indices, np.where(axis == 0, 1, 0)]
+        uv[:, 1] = xyz[indices, np.where(axis == 2, 1, 2)]
+        layer.data.foreach_set("uv", uv.ravel())
 
 
-def _make_tile_seamless(arr):
-    """Two-pass separable variance-preserving half-shift blend (100% seamless in X & Y)."""
+def _make_tile_seamless(arr, *, normal=False):
+    """Blend shifted tiles across both edges, then restore unit tangent normals."""
     def _blend_axis(rgb, axis):
         n = rgb.shape[axis]
         shifted = np.roll(rgb, n // 2, axis=axis)
@@ -759,14 +801,17 @@ def _make_tile_seamless(arr):
     rgb = _blend_axis(arr[:, :, :3].astype(np.float32), axis=1)
     rgb = _blend_axis(rgb, axis=0)
     out = arr.copy()
+    if normal:
+        vec = rgb * 2.0 - 1.0
+        length = np.linalg.norm(vec, axis=2, keepdims=True)
+        vec = np.where(length > 1e-6, vec / np.maximum(length, 1e-6), np.array([0, 0, 1], np.float32))
+        rgb = vec * 0.5 + 0.5
     out[:, :, :3] = np.clip(rgb, 0.0, 1.0)
     return out
 
 
 def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span=2.0):
-    """Bake real procedural PBR tile (BaseColor/Roughness/Metallic/Normal) for every unique material!
-    Keeps continuous box UVs (zero seam duplication) and real mottling/grain/brick/bump from `.blend`.
-    """
+    """Reuse a procedural PBR tile for each distinct material on box-projected meshes."""
     _assign_box_uv(objs, uv_scale=uv_scale)
     tile_dir = work_dir / "tiles"
     tile_dir.mkdir(parents=True, exist_ok=True)
@@ -794,13 +839,16 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
 
     print(f"  TILE BAKE: {len(uniq)} unique materials @ {tile_res}x{tile_res}", flush=True)
     rebuilt = {}
-    # Isolate swatch + bake 2-triangle procedural tiles on CPU (0.06s/pass vs OptiX multi-minute shader recompiles!)
+    # Isolate the two-triangle swatch and avoid GPU setup for each tiny bake.
     scene = bpy.context.scene
     prev_device = scene.cycles.device
     prev_hidden = {o: o.hide_render for o in scene.objects}
     for o in scene.objects:
         if o != swatch:
             o.hide_render = True
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    prev_backend = prefs.compute_device_type
+    prefs.compute_device_type = "NONE"
     scene.cycles.device = "CPU"
     try:
         for idx, (mname, orig_mat) in enumerate(uniq.items()):
@@ -808,34 +856,26 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
                 rebuilt[mname] = orig_mat
                 continue
             if _is_transmissive_mat(orig_mat):
-                dummy_mesh = bpy.data.meshes.new("_wf_g_tmp")
-                dummy_obj = bpy.data.objects.new("_wf_g_tmp", dummy_mesh)
-                dummy_mesh.materials.append(orig_mat)
-                _simplify_glass_materials([dummy_obj])
-                rebuilt[mname] = dummy_mesh.materials[0]
-                bpy.data.objects.remove(dummy_obj, do_unlink=True)
-                bpy.data.meshes.remove(dummy_mesh)
+                rebuilt[mname] = _constant_material(orig_mat)
                 continue
             swatch.data.materials.clear()
             swatch.data.materials.append(orig_mat)
 
-            px_col = _bake_socket_raw(swatch, [orig_mat], "Base Color", tile_res, tile_res, samples=1, margin=0)
-            px_rgh = _bake_socket_raw(swatch, [orig_mat], "Roughness", tile_res, tile_res, samples=1, margin=0, fallback=(0.5, 0.5, 0.5))
-            px_met = _bake_socket_raw(swatch, [orig_mat], "Metallic", tile_res, tile_res, samples=1, margin=0, fallback=(0.0, 0.0, 0.0))
-            px_nrm, _ = _bake_normal_and_ao(swatch, [orig_mat], tile_res, tile_res, margin=0, ao_samples=1, bake_ao=False)
+            px_col = _bake_surface_map(swatch, [orig_mat], tile_res, tile_res, samples=1, margin=0)
+            px_rm = _bake_surface_map(swatch, [orig_mat], tile_res, tile_res, samples=1, margin=0, packed=True)
+            bs = next((n for n in orig_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            px_nrm = None
+            if bs and bs.inputs["Normal"].is_linked:
+                px_nrm, _ = _bake_normal_and_ao(swatch, [orig_mat], tile_res, tile_res, margin=0, ao_samples=1, bake_ao=False)
 
             has_grid = any(n.type in ("TEX_BRICK", "TEX_CHECKER", "TEX_WAVE") for n in orig_mat.node_tree.nodes)
             if not has_grid:
-                px_col = _make_tile_seamless(px_col)
-                px_rgh = _make_tile_seamless(px_rgh)
-                px_met = _make_tile_seamless(px_met)
-                px_nrm = _make_tile_seamless(px_nrm)
-
-            # Skip normal map if completely flat to keep tile count & GLB super lean
-            flat_nrm = float(np.abs(px_nrm[:, :, :2] - 0.5).max()) < 0.008
-
-            c_p = tile_dir / f"m{idx:03d}_col.jpg"
-            _save_image_np(px_col, tile_res, tile_res, c_p, is_srgb=True, fmt="JPEG")
+                if px_col.flags.writeable:
+                    px_col = _make_tile_seamless(px_col)
+                if px_rm.flags.writeable:
+                    px_rm = _make_tile_seamless(px_rm)
+                if px_nrm is not None:
+                    px_nrm = _make_tile_seamless(px_nrm, normal=True)
 
             nm = bpy.data.materials.new(f"wf_{mname}")
             nm.use_nodes = True
@@ -845,19 +885,23 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
             bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
             nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
-            tc = nt.nodes.new("ShaderNodeTexImage")
-            tc.image = bpy.data.images.load(str(c_p))
-            tc.image.colorspace_settings.name = "sRGB"
-            nt.links.new(tc.outputs["Color"], bsdf.inputs["Base Color"])
-
-            mean_rgh = float(np.clip(px_rgh[:, :, 0].mean(), 0.06, 0.96))
-            mean_met = float(np.clip(px_met[:, :, 0].mean(), 0.0, 1.0))
-            rgh_var = float(px_rgh[:, :, 0].std())
-            if rgh_var > 0.008:
+            if px_col.flags.writeable:
+                c_p = tile_dir / f"m{idx:03d}_col.png"
+                _save_image_np(px_col, tile_res, tile_res, c_p, is_srgb=True)
+                tc = nt.nodes.new("ShaderNodeTexImage")
+                tc.image = bpy.data.images.load(str(c_p))
+                tc.image.colorspace_settings.name = "sRGB"
+                nt.links.new(tc.outputs["Color"], bsdf.inputs["Base Color"])
+            else:
+                bsdf.inputs["Base Color"].default_value = tuple(px_col[0, 0])
+            mean_rgh = float(np.clip(px_rm[:, :, 1].mean(), 0.06, 0.96))
+            mean_met = float(np.clip(px_rm[:, :, 2].mean(), 0.0, 1.0))
+            rgh_var = float(px_rm[:, :, 1].std())
+            if rgh_var > 0.008 or float(px_rm[:, :, 2].std()) > 0.008:
                 orm = np.ones((tile_res, tile_res, 4), dtype=np.float32)
                 orm[:, :, 0] = 1.0
-                orm[:, :, 1] = np.clip(px_rgh[:, :, 0], 0.06, 0.96)
-                orm[:, :, 2] = np.clip(px_met[:, :, 0], 0.0, 1.0)
+                orm[:, :, 1] = np.clip(px_rm[:, :, 1], 0.06, 0.96)
+                orm[:, :, 2] = np.clip(px_rm[:, :, 2], 0.0, 1.0)
                 o_p = tile_dir / f"m{idx:03d}_orm.png"
                 _save_image_np(orm, tile_res, tile_res, o_p, is_srgb=False, fmt="PNG")
                 to = nt.nodes.new("ShaderNodeTexImage")
@@ -871,20 +915,21 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
                 bsdf.inputs["Roughness"].default_value = mean_rgh
                 bsdf.inputs["Metallic"].default_value = mean_met
 
-            if not flat_nrm:
+            if px_nrm is not None and float(np.abs(px_nrm[:, :, :2] - 0.5).max()) >= 0.008:
                 n_p = tile_dir / f"m{idx:03d}_nrm.png"
                 _save_image_np(px_nrm, tile_res, tile_res, n_p, is_srgb=False, fmt="PNG")
                 tn = nt.nodes.new("ShaderNodeTexImage")
                 tn.image = bpy.data.images.load(str(n_p))
                 tn.image.colorspace_settings.name = "Non-Color"
                 nmap = nt.nodes.new("ShaderNodeNormalMap")
-                nmap.inputs["Strength"].default_value = 0.85
+                nmap.inputs["Strength"].default_value = 1.0
                 nt.links.new(tn.outputs["Color"], nmap.inputs["Color"])
                 nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
             _apply_principled_extras(orig_mat, bsdf)
             rebuilt[mname] = nm
     finally:
+        prefs.compute_device_type = prev_backend
         scene.cycles.device = prev_device
         for o, was_hidden in prev_hidden.items():
             if o.name in bpy.data.objects:
@@ -897,6 +942,58 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
         for slot in o.material_slots:
             if slot.material and slot.material.name in rebuilt:
                 slot.material = rebuilt[slot.material.name]
+
+
+def _fit_glb(path, limit):
+    """Only retry texture encoding, never mesh/Draco. Input is Blender's single-buffer GLB."""
+    if path.stat().st_size <= limit:
+        return
+    raw = path.read_bytes()
+    json_end = 20 + struct.unpack_from("<I", raw, 12)[0]
+    doc = json.loads(raw[20:json_end])
+    views = doc["bufferViews"]
+    sources = {Path(im.filepath_raw).stem: im for im in bpy.data.images
+               if im.filepath_raw and im.file_format != "WEBP"}
+    images = {im["bufferView"]: sources[im["name"]] for im in doc.get("images", [])
+              if im.get("mimeType") == "image/webp" and im.get("name") in sources}
+    if len(raw) - sum(views[i]["byteLength"] for i in images) >= limit:
+        print("  Geometry + offline runtime exceed budget. Keeping texture quality.", flush=True)
+        return
+
+    # Read the lossless maps for each attempt. Leave all other buffer views byte-identical.
+    binary = memoryview(raw)[json_end + 8:]
+    order = sorted(range(len(views)), key=lambda i: views[i].get("byteOffset", 0))
+    original = [v.copy() for v in views]
+    tmp = path.with_suffix(".webp")
+    for quality in (92, 88, 82, 74):
+        buf = bytearray()
+        for idx in order:
+            view = original[idx]
+            start = view.get("byteOffset", 0)
+            data = binary[start:start + view["byteLength"]]
+            if idx in images:
+                try:
+                    _save_webp(images[idx], tmp, quality)
+                    if tmp.stat().st_size < len(data):
+                        data = tmp.read_bytes()
+                finally:
+                    tmp.unlink(missing_ok=True)
+            views[idx].update(byteOffset=len(buf), byteLength=len(data))
+            buf.extend(data)
+            buf.extend(bytes(-len(buf) % 4))
+        doc["buffers"][0]["byteLength"] = len(buf)
+        meta = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
+        meta += b" " * (-len(meta) % 4)
+        size = 28 + len(meta) + len(buf)
+        print(f"  WebP q={quality}: {size / 2**20:.2f} MiB", flush=True)
+        if size <= limit or quality == 74:
+            if size < len(raw):
+                with path.open("wb") as f:
+                    f.write(struct.pack("<4sIII4s", b"glTF", 2, size, len(meta), b"JSON"))
+                    f.write(meta)
+                    f.write(struct.pack("<I4s", len(buf), b"BIN\0"))
+                    f.write(buf)
+            return
 
 
 def _build_offline_importmap(include_draco=False):
@@ -946,18 +1043,27 @@ def _write_html(
     home_pos: tuple[float, float, float],
     home_tgt: tuple[float, float, float],
     exposure_ev: float,
+    view_lut: str,
+    sun: dict | None,
     max_distance: float,
     safe_min_dist: float,
     bg_inner: str,
     bg_mid: str,
     bg_outer: str,
     use_draco: bool = False,
-    arch_lighting: bool = False,
+    max_html_mb: float = 15.0,
 ):
     importmap_json = _build_offline_importmap(include_draco=use_draco)
     b64_hdr = base64.b64encode(hdr_path.read_bytes()).decode("ascii")
-    b64_glb = base64.b64encode(glb_path.read_bytes()).decode("ascii")
-    b64_shadow = base64.b64encode(shadow_path.read_bytes()).decode("ascii")
+    # Only opacity is sampled. Do not embed the shaded RGB of the receiver.
+    shadow_img = bpy.data.images.load(str(shadow_path))
+    try:
+        alpha = _pixels(shadow_img)[..., 3:4]
+        mask_path = shadow_path.with_name("shadow_mask.png")
+        _save_image_np(np.broadcast_to(alpha, (*alpha.shape[:2], 3)), *shadow_img.size, mask_path, is_srgb=False)
+        b64_shadow = base64.b64encode(mask_path.read_bytes()).decode("ascii")
+    finally:
+        bpy.data.images.remove(shadow_img)
     if use_draco:
         draco_wrapper_b64 = base64.b64encode((THREE_CACHE / "draco_wasm_wrapper.js").read_bytes()).decode("ascii")
         draco_wasm_b64 = base64.b64encode((THREE_CACHE / "draco_decoder.wasm").read_bytes()).decode("ascii")
@@ -975,32 +1081,22 @@ def _write_html(
         draco_asset_js = ""
         draco_import_js = ""
         draco_setup_js = "const gltfLoader = new GLTFLoader();"
-    agx_contrast = "1.24" if arch_lighting else "1.2"
-    tone_exp_js = "1.02" if arch_lighting else f"Math.pow(2, {exposure_ev:.4f})"
     shadow_cfg_js = (
-        "renderer.shadowMap.enabled = true;\n    renderer.shadowMap.type = THREE.PCFSoftShadowMap;"
-        if arch_lighting else ""
+        "renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;"
+        if sun else ""
     )
     arch_lights_js = (
-        """const sun = new THREE.DirectionalLight(0xfff1d8, 1.55);
-    sun.position.set(-4.2, 9.5, 5.2);
+        f"""const sunlight = {json.dumps(sun)};
+    const sun = new THREE.DirectionalLight(new THREE.Color(...sunlight.color), sunlight.energy);
+    sun.position.set(...sunlight.direction).normalize();
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    const sd0 = 3.2;
-    sun.shadow.camera.left = -sd0; sun.shadow.camera.right = sd0;
-    sun.shadow.camera.top = sd0; sun.shadow.camera.bottom = -sd0;
-    sun.shadow.camera.near = 1.0; sun.shadow.camera.far = 24.0;
-    sun.shadow.bias = -0.0008;
-    sun.shadow.normalBias = 0.015;
-    sun.shadow.radius = 3;
-    scene.add(sun);
-    scene.add(new THREE.HemisphereLight(0xd2e1f5, 0x5c4630, 0.16));"""
-        if arch_lighting else "const sun = null;"
+    const mapSize = Math.min(2048, renderer.capabilities.maxTextureSize);
+    sun.shadow.mapSize.set(mapSize, mapSize);
+    sun.shadow.bias = -0.00025;
+    scene.add(sun, sun.target);"""
+        if sun else "const sun = null;"
     )
-    mesh_shadow_js = (
-        "obj.castShadow = true;\n        obj.receiveShadow = true;\n        m.shadowSide = THREE.DoubleSide;\n        if ('aoMapIntensity' in m) m.aoMapIntensity = 1.0;\n        m.envMapIntensity = 0.82;"
-        if arch_lighting else "if ('aoMapIntensity' in m) m.aoMapIntensity = 0.85;\n        m.envMapIntensity = 1.0;"
-    )
+    mesh_shadow_js = "obj.castShadow = obj.receiveShadow = true; m.shadowSide = THREE.DoubleSide;" if sun else ""
     page_title = f"{title}-{subtitle}" if subtitle else title
     sub_html = f"<span>{subtitle}</span>" if subtitle else ""
 
@@ -1107,6 +1203,18 @@ def _write_html(
     background: radial-gradient(ellipse at 50% 44%, __BG_INNER__ 0%, __BG_MID__ 100%);
     transition: opacity 0.3s ease;
   }
+  body.theme-dark .btn.active { color: var(--accent); }
+  body.theme-dark .hint { color: #e1ded6; text-shadow: 0 1px 5px #070808; }
+  body.ui-hidden .restore-btn:focus-visible { opacity: 1; }
+  .loading { display: grid; place-items: center; }
+  @media (pointer: coarse), (max-width: 520px) {
+    .btn { min-height: 44px; padding: 6px clamp(5px, 2.2vw, 12px); font-size: 13px; }
+    .controls-wrap { bottom: max(10px, env(safe-area-inset-bottom)); }
+    .placard { top: 14px; left: 16px; }
+    .restore-btn { width: 44px; height: 44px; }
+    .sep { margin: 0; }
+    .hint { letter-spacing: normal; max-width: 94vw; white-space: normal; text-align: center; }
+  }
   .loading.hidden { opacity: 0; pointer-events: none; }
 </style>
 <script type="importmap">
@@ -1152,14 +1260,18 @@ __IMPORTMAP__
     import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
     __DRACO_IMPORT_JS__
 
-    // Exact Blender 5.3 `AgX - Medium High Contrast` Look (config.ocio: log contrast 1.2 @ 0.606)
-    THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace(
-      'color = ( color - AgxMinEv ) / ( AgxMaxEv - AgxMinEv );\n\tcolor = clamp( color, 0.0, 1.0 );',
-      `color = ( color - AgxMinEv ) / ( AgxMaxEv - AgxMinEv );
-       color = clamp( color, 0.0, 1.0 );
-       color = clamp( 0.606 + ( color - 0.606 ) * __AGX_CONTRAST__, 0.0, 1.0 );`
-    );
-
+    // Interpolate the source Look in display space, then return linear RGB
+    // for Three's output color-space chunk.
+    const toneChunk = THREE.ShaderChunk.tonemapping_pars_fragment;
+    const hook = 'vec3 CustomToneMapping( vec3 color ) { return color; }';
+    if (!toneChunk.includes(hook)) throw new Error('Three r170 tone mapping chunk mismatch');
+    THREE.ShaderChunk.tonemapping_pars_fragment = toneChunk.replace(hook, `
+      uniform highp sampler3D wfLUT;
+      vec3 CustomToneMapping(vec3 color) {
+        vec3 logRGB = log2(1.0 + max(color, vec3(0.0)) * toneMappingExposure * 256.0) / 20.0;
+        vec3 rgb = texture(wfLUT, (clamp(logRGB, 0.0, 1.0)*32.0+0.5)/33.0).rgb;
+        return mix(rgb / 12.92, pow((rgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, rgb));
+      }`);
     const loadingEl = document.getElementById('loading');
     const hintEl = document.getElementById('hint');
     const btnInterior = document.getElementById('btnInterior');
@@ -1182,12 +1294,29 @@ __IMPORTMAP__
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     __SHADOW_CFG_JS__
-    renderer.toneMapping = THREE.AgXToneMapping;
+    // Blender stores the first blue slice at the bottom of the PNG.
+    const lutImage = new Image();
+    lutImage.src = 'data:image/png;base64,__LUT__';
+    await lutImage.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = lutImage.width;
+    canvas.height = lutImage.height;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(1, -1);
+    ctx.drawImage(lutImage, 0, -canvas.height);
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const lut = new THREE.Data3DTexture(new Uint8Array(pixels.buffer), 33, 33, 33);
+    lut.format = THREE.RGBAFormat;
+    lut.internalFormat = 'RGBA8';
+    lut.minFilter = lut.magFilter = THREE.LinearFilter;
+    lut.needsUpdate = true;
+    renderer.toneMapping = THREE.CustomToneMapping;
     renderer.toneMappingExposure = __TONE_EXP_JS__;
     document.body.prepend(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const HOME_POS = new THREE.Vector3(__HOME_POS__);
+    const START = new THREE.Vector3(__HOME_POS__);
+    const HOME_POS = START.clone();
     const HOME_TGT = new THREE.Vector3(__HOME_TGT__);
     const SAFE_MIN_DIST = __SAFE_MIN_DIST__;
     const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.05, 80);
@@ -1208,26 +1337,43 @@ __IMPORTMAP__
     let safeBox = null;
     let dynamicMinDist = SAFE_MIN_DIST;
 
+    const boundaryRay = new THREE.Ray();
+    const exitPoint = new THREE.Vector3();
     function enforceExteriorBoundary() {
-      if (allowInterior || !safeBox) return;
-      const p = camera.position;
-      if (safeBox.containsPoint(p)) {
-        // Push camera cleanly onto the nearest outer face of the safe bounding box
-        const dxMin = Math.abs(p.x - safeBox.min.x), dxMax = Math.abs(safeBox.max.x - p.x);
-        const dyMin = Math.abs(p.y - safeBox.min.y), dyMax = Math.abs(safeBox.max.y - p.y);
-        const dzMin = Math.abs(p.z - safeBox.min.z), dzMax = Math.abs(safeBox.max.z - p.z);
-        const m = Math.min(dxMin, dxMax, dyMin, dyMax, dzMin, dzMax);
-        if (m === dzMax) p.z = safeBox.max.z;
-        else if (m === dzMin) p.z = safeBox.min.z;
-        else if (m === dyMax) p.y = safeBox.max.y;
-        else if (m === dxMax) p.x = safeBox.max.x;
-        else if (m === dxMin) p.x = safeBox.min.x;
-        else p.y = safeBox.min.y;
+      if (allowInterior || !safeBox || !safeBox.containsPoint(camera.position)) return;
+      // Travel out along the view axis. Nearest-face projection jumps sideways
+      // when the pivot itself is inside e.g. a building.
+      boundaryRay.origin.copy(camera.position);
+      boundaryRay.direction.subVectors(camera.position, controls.target);
+      if (boundaryRay.direction.lengthSq() < 1e-12) camera.getWorldDirection(boundaryRay.direction).negate();
+      boundaryRay.direction.normalize();
+      if (boundaryRay.intersectBox(safeBox, exitPoint)) {
+        camera.position.copy(exitPoint).addScaledVector(boundaryRay.direction, 0.001);
+        camera.lookAt(controls.target);
       }
     }
-
+    function fitHome(box) {
+      const d = START.clone().sub(HOME_TGT);
+      let distance = d.length();
+      d.normalize();
+      const right = new THREE.Vector3().crossVectors(camera.up, d).normalize();
+      const up = new THREE.Vector3().crossVectors(d, right);
+      const f = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+      for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y])
+        for (const z of [box.min.z, box.max.z]) {
+          const v = new THREE.Vector3(x,y,z).sub(HOME_TGT);
+          distance = Math.max(distance, v.dot(d) + Math.max(
+            Math.abs(v.dot(right)) / (0.92 * f * camera.aspect),
+            Math.abs(v.dot(up)) / (0.83 * f)));
+        }
+      HOME_POS.copy(HOME_TGT).addScaledVector(d, distance);
+      controls.maxDistance = Math.max(__MAX_DIST__, distance * 1.6);
+      camera.far = Math.max(80, controls.maxDistance + 2 * box.getSize(new THREE.Vector3()).length());
+      camera.updateProjectionMatrix();
+    }
     function setInteriorMode(on) {
       allowInterior = on;
+      btnInterior.setAttribute('aria-pressed', String(on));
       btnInterior.classList.toggle('active', on);
       if (on) {
         camera.near = 0.005;
@@ -1247,12 +1393,18 @@ __IMPORTMAP__
       }
       camera.updateProjectionMatrix();
       controls.update();
+      enforceExteriorBoundary();
+      invalidate();
     }
 
     function resetView() {
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = true;
       camera.position.copy(HOME_POS);
       controls.target.copy(HOME_TGT);
       controls.update();
+      invalidate();
     }
 
     function setUIHidden(hidden) {
@@ -1289,6 +1441,33 @@ __IMPORTMAP__
       else if (e.key === 'Escape' && document.body.classList.contains('ui-hidden')) setUIHidden(false);
     });
     renderer.domElement.addEventListener('dblclick', resetView);
+    let tap, lastTap;
+    const near = (a,b) => Math.hypot(a.clientX-b.clientX, a.clientY-b.clientY) < 22;
+    renderer.domElement.addEventListener('pointerdown', e => {
+      tap = e.isPrimary && e.pointerType === 'touch' ? e : null;
+      if (!tap) lastTap = null;
+    });
+    renderer.domElement.addEventListener('pointerup', e => {
+      if (!tap || !near(tap,e) || e.timeStamp - tap.timeStamp > 300) return;
+      if (lastTap && e.timeStamp - lastTap.timeStamp < 340 && near(lastTap,e)) {
+        resetView(); lastTap = null;
+      } else lastTap = e;
+      tap = null;
+    });
+
+    // Schedule only during motion, resizing and loading.
+    let pending = false, bounds;
+    function invalidate() {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => {
+        pending = false;
+        controls.update();
+        enforceExteriorBoundary();
+        renderer.render(scene, camera);
+      });
+    }
+    controls.addEventListener('change', invalidate);
 
     const rgbeLoader = new RGBELoader().setDataType(THREE.HalfFloatType);
     const hdrData = rgbeLoader.parse(b64ToAB(window.WF_ASSETS.hdr));
@@ -1325,7 +1504,7 @@ __IMPORTMAP__
             // Smooth zero-edge vignette eliminates any rectangular shadow-plane border!
             vec2 d = abs(vUv - 0.5) * 2.0;
             float fade = (1.0 - smoothstep(0.45, 0.96, d.x)) * (1.0 - smoothstep(0.45, 0.96, d.y));
-            float a = clamp(s.a * fade * uOpacity, 0.0, 1.0);
+            float a = clamp(s.r * fade * uOpacity, 0.0, 1.0);
             if (a < 0.002) discard;
             gl_FragColor = vec4(0.0, 0.0, 0.0, a);
           }
@@ -1341,6 +1520,7 @@ __IMPORTMAP__
       floor.rotation.x = -Math.PI / 2;
       floor.position.set(0, __SHD_Y__, 0);
       scene.add(floor);
+      invalidate();
     });
 
     __DRACO_SETUP_JS__
@@ -1348,7 +1528,9 @@ __IMPORTMAP__
       gltf.scene.traverse(obj => {
         if (!obj.isMesh || !obj.material) return;
         const m = obj.material;
-        m.side = THREE.DoubleSide;
+        // Keep the authored sidedness. Closed volumes need a single entry face.
+        if (m.transmission > 0 && m.thickness > 0) m.side = THREE.FrontSide;
+        m.onBeforeCompile = shader => { shader.uniforms.wfLUT = { value: lut }; };
         if (m.map) m.map.anisotropy = maxAniso;
         if (m.roughnessMap) m.roughnessMap.anisotropy = maxAniso;
         if (m.metalnessMap) m.metalnessMap.anisotropy = maxAniso;
@@ -1357,11 +1539,19 @@ __IMPORTMAP__
       });
       scene.add(gltf.scene);
       const rawBox = new THREE.Box3().setFromObject(gltf.scene);
+      bounds = rawBox;
+      fitHome(rawBox);
+      resetView();
       const sz = rawBox.getSize(new THREE.Vector3());
       if (sun) {
-        const sd = Math.max(3.2, Math.max(sz.x, sz.z) * 0.65);
-        sun.shadow.camera.left = -sd; sun.shadow.camera.right = sd;
-        sun.shadow.camera.top = sd; sun.shadow.camera.bottom = -sd;
+        const { center, radius } = rawBox.getBoundingSphere(new THREE.Sphere());
+        const sd = radius * 1.04;
+        sun.target.position.copy(center);
+        sun.position.multiplyScalar(3 * sd).add(center);
+        Object.assign(sun.shadow.camera, { left:-sd, right:sd, top:sd, bottom:-sd, near:sd, far:5*sd });
+        sun.shadow.normalBias = 3 * sd / sun.shadow.mapSize.x;
+        renderer.shadowMap.autoUpdate = false;
+        renderer.shadowMap.needsUpdate = true;
         sun.shadow.camera.updateProjectionMatrix();
       }
       const margin = Math.max(0.18, Math.min(sz.x, sz.y, sz.z) * 0.14);
@@ -1372,20 +1562,25 @@ __IMPORTMAP__
         enforceExteriorBoundary();
       }
       loadingEl.classList.add('hidden');
+      window.WF_ASSETS = null;
+      __RELEASE_DRACO__
+      invalidate();
+    }, err => {
+      console.error(err);
+      loadingEl.textContent = '模型载入失败，请检查离线文件是否完整。';
     });
 
     window.addEventListener('resize', () => {
+      const atHome = camera.position.distanceTo(HOME_POS) < 0.01 && controls.target.distanceTo(HOME_TGT) < 0.01;
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
+      if (bounds) {
+        fitHome(bounds);
+        if (atHome) resetView();
+      }
+      invalidate();
     });
-
-    (function animate() {
-      requestAnimationFrame(animate);
-      controls.update();
-      enforceExteriorBoundary();
-      renderer.render(scene, camera);
-    })();
   </script>
 </body>
 </html>
@@ -1401,12 +1596,11 @@ __IMPORTMAP__
             .replace("__DRACO_ASSET_JS__", draco_asset_js)
             .replace("__DRACO_IMPORT_JS__", draco_import_js)
             .replace("__DRACO_SETUP_JS__", draco_setup_js)
+            .replace("__RELEASE_DRACO__", "dracoLoader.dispose();" if use_draco else "")
             .replace("__HDR_B64__", b64_hdr)
-            .replace("__GLB_B64__", b64_glb)
             .replace("__SHADOW_B64__", b64_shadow)
-            .replace("__EXP_EV__", f"{exposure_ev:.4f}")
-            .replace("__AGX_CONTRAST__", agx_contrast)
-            .replace("__TONE_EXP_JS__", tone_exp_js)
+            .replace("__LUT__", view_lut)
+            .replace("__TONE_EXP_JS__", f"{2.0 ** exposure_ev:.9g}")
             .replace("__SHADOW_CFG_JS__", shadow_cfg_js)
             .replace("__ARCH_LIGHTS_JS__", arch_lights_js)
             .replace("__MESH_SHADOW_JS__", mesh_shadow_js)
@@ -1418,7 +1612,15 @@ __IMPORTMAP__
             .replace("__SHD_H__", f"{shadow_h:.3f}")
             .replace("__SHD_Y__", f"{shadow_y:.4f}")
             .replace("__SHD_OPACITY__", f"{shadow_opacity:.3f}"))
-    out_html.write_text(html, encoding="utf-8")
+    prefix, suffix = html.encode().split(b"__GLB_B64__")
+    available = int(max_html_mb * 2**20) - len(prefix) - len(suffix)
+    _fit_glb(glb_path, available // 4 * 3)
+    with out_html.open("wb") as f:
+        f.write(prefix)
+        f.write(base64.b64encode(glb_path.read_bytes()))
+        f.write(suffix)
+    if out_html.stat().st_size > max_html_mb * 2**20:
+        print(f"  [超上限] HTML 仍超过 {max_html_mb:.1f} MiB", flush=True)
 
 
 def export_exhibit_html(
@@ -1454,8 +1656,8 @@ def export_exhibit_html(
 
     hdr_path = work_dir / "studio.hdr"
     shadow_path = work_dir / "shadow.png"
-    glb_path = glb_dir / f"{stem}.glb"
-    html_path = out_dir / f"{stem}.html"
+    glb_path = work_dir / f"{stem}.glb"
+    html_path = work_dir / f"{stem}.html"
     verify_png = work_dir / "verify.png"
 
     print(f"\n=== DEMO EXPORT [{mode}] {rel}/{stem} ===", flush=True)
@@ -1468,33 +1670,42 @@ def export_exhibit_html(
     if bake_strategy == "auto":
         bake_strategy = "per_mat_fast" if mode == "architecture" else ("weapon_hybrid" if mode == "weapon" else "atlas")
 
-    # 1. Capture original lighting HDRI directly from source .blend
-    undo_root = None
-    if mode == "weapon":
-        bpy.ops.wm.open_mainfile(filepath=str(blend_path))
-        undo_root = next((nm for nm in ("Exhibit orientation", "展品坐标") if bpy.data.objects.get(nm)), None)
-    _capture_studio_hdr(blend_path, hdr_path, max_dim_cutoff, undo_root_name=undo_root, probe_z=4.0 if mode == "architecture" else 0.0)
-
-    # 2. Re-open clean .blend & prepare geometry
+    started = time.monotonic()
     bpy.ops.wm.open_mainfile(filepath=str(blend_path))
     s = bpy.context.scene
-    exposure_ev = float(s.view_settings.exposure)
-    _setup_cycles(s, samples=4, denoise=False, raw=True)
-
-    root_empty = bpy.data.objects.get(undo_root) if undo_root else None
+    s.cycles.device = _init_cycles()
+    view, look, ev, gamma = (s.view_settings.view_transform, s.view_settings.look,
+                             float(s.view_settings.exposure), float(s.view_settings.gamma))
+    view_lut = _view_lut(s, work_dir)
+    root_empty = None
+    if mode == "weapon":
+        root_empty = next((s.objects.get(n) for n in ("Exhibit orientation", "展品坐标")
+                           if s.objects.get(n) and s.objects[n].type == "EMPTY"), None)
     root_mw = root_empty.matrix_world.copy() if root_empty else Matrix.Identity(4)
+    # Some scabbards are displayed in XZ. Lay them on the same XY plane
+    # as the other weapons, rotating the probe and lighting along with them.
+    if mode == "weapon" and s.camera:
+        eye = root_mw.inverted_safe() @ s.camera.matrix_world.translation
+        if abs(eye.y) > abs(eye.z) * 1.4:
+            root_mw = root_mw @ Matrix.Rotation(math.copysign(math.pi / 2, -eye.y), 4, "X")
+    arch = mode == "architecture"
+    _capture_studio_hdr(s, hdr_path, root_mw, probe_z=4.0 if arch else 0.0, exclude_sun=arch)
+    _setup_cycles(s, samples=4)
     orig_lights = []
+    sun = None
     for o in list(s.objects):
-        if o.type == "LIGHT":
-            lmw = (root_mw.inverted() @ o.matrix_world).copy() if root_empty else o.matrix_world.copy()
-            orig_lights.append((o.name, o.data.type, o.data.energy, tuple(o.data.color), getattr(o.data, "size", 1.0), getattr(o.data, "size_y", 1.0), lmw))
-            bpy.data.objects.remove(o, do_unlink=True)
-        elif o.type == "CAMERA":
-            bpy.data.objects.remove(o, do_unlink=True)
-        elif _is_backdrop(o, max_dim_cutoff=max_dim_cutoff):
+        if o.type == "LIGHT" and not o.hide_render:
+            lmw = root_mw.inverted_safe() @ o.matrix_world
+            orig_lights.append((o, lmw))
+            if arch and o.data.type == "SUN":
+                x, y, z = lmw.to_quaternion() @ Vector((0, 0, 1))
+                sun = dict(direction=(x, z, -y), color=tuple(o.data.color),
+                           energy=o.data.energy, angle=o.data.angle)
+            o.hide_render = True
+        elif o.type == "CAMERA" or _is_backdrop(o, max_dim_cutoff):
             bpy.data.objects.remove(o, do_unlink=True)
 
-    curves = [o for o in s.objects if o.type == "CURVE" and not o.hide_render]
+    curves = [o for o in s.objects if o.type in ("CURVE", "FONT", "SURFACE") and not o.hide_render]
     if curves:
         bpy.ops.object.select_all(action="DESELECT")
         for o in curves:
@@ -1506,19 +1717,22 @@ def export_exhibit_html(
     if not meshes:
         raise RuntimeError(f"{stem}.blend 中没有可导出的可见网格")
 
+    # Apply stacks before UV generation and joins (join discards non-active modifiers).
+    modified = [o for o in meshes if o.modifiers]
+    if modified:
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in modified:
+            if o.data.users > 1:
+                o.data = o.data.copy()
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = modified[0]
+        bpy.ops.object.convert(target="MESH")
+        meshes = [o for o in s.objects if o.type == "MESH" and not o.hide_render]
+
     # 3. Materials & baking strategy
     all_out = []
     if bake_strategy == "per_mat_tiles":
         if target_verts and sum(len(o.data.vertices) for o in meshes) > target_verts:
-            # Apply existing modifiers cleanly in stack order before selective decimation
-            for o in meshes:
-                if o.modifiers:
-                    if o.data.users > 1:
-                        o.data = o.data.copy()
-                    bpy.ops.object.select_all(action="DESELECT")
-                    o.select_set(True)
-                    bpy.context.view_layer.objects.active = o
-                    bpy.ops.object.convert(target="MESH")
             _decimate_to_budget(
                 meshes, target_verts, min_verts_to_touch=30000, min_ratio=0.18,
                 protect_keywords=("tamburo", "rotonda", "pared", "muro", "wall", "arc", "筒墙", "colonna", "abside", "avancorpo"),
@@ -1526,15 +1740,6 @@ def export_exhibit_html(
         _bake_material_tiles(meshes, work_dir, tile_res=tile_res, uv_scale=tile_uv_scale, sample_span=tile_sample_span)
         all_out = meshes
     elif bake_strategy == "per_mat_fast":
-        # Convert modified objects first (preserving single-user instances cleanly) so modifiers apply in stack order
-        for o in meshes:
-            if o.modifiers:
-                if o.data.users > 1:
-                    o.data = o.data.copy()
-                bpy.ops.object.select_all(action="DESELECT")
-                o.select_set(True)
-                bpy.context.view_layer.objects.active = o
-                bpy.ops.object.convert(target="MESH")
         if mode == "architecture":
             _decimate_to_budget(
                 meshes, target_verts, min_verts_to_touch=12000, min_ratio=0.06,
@@ -1542,7 +1747,7 @@ def export_exhibit_html(
             )
         else:
             _decimate_to_budget(meshes, target_verts, min_verts_to_touch=2000, min_ratio=0.08)
-        _simplify_materials_for_architecture(meshes)
+        _simplify_materials(meshes)
         all_out = meshes
     elif mode == "weapon" and any(o.data.uv_layers and "Decoration UV" in o.data.uv_layers for o in meshes):
         # Goujian-class specialized blade + bronze + jewels + silk + gilt grouping
@@ -1550,7 +1755,7 @@ def export_exhibit_html(
         for o in meshes:
             mn = " ".join(m.name.lower() for m in o.data.materials if m)
             nm = o.name.lower()
-            if "diamond" in mn or "Decoration UV" in o.data.uv_layers:
+            if "Decoration UV" in o.data.uv_layers:
                 blade_objs.append(o)
             elif "inscription" in nm or "gilt bird-worm" in mn:
                 insc_objs.append(o)
@@ -1560,27 +1765,29 @@ def export_exhibit_html(
                 silk_objs.append(o)
             else:
                 bronze_objs.append(o)
-        if blade_objs:
-            blade = blade_objs[0]
+        for index, blade in enumerate(blade_objs):
+            if blade.data.users > 1:
+                blade.data = blade.data.copy()
+            label = f"blade_{index}" if index else "blade"
             _add_planar_bake_uv_preserving_orig(blade, "Decoration UV")
             b_mats = list({slot.material for slot in blade.material_slots if slot.material})
             cl = _pin_uv_nodes(b_mats, "Decoration UV")
-            px_col = _bake_socket_raw(blade, b_mats, "Base Color", 4096, 2048, samples=4, margin=6)
-            px_rgh = _bake_socket_raw(blade, b_mats, "Roughness", 4096, 2048, samples=4, margin=6, fallback=(0.30, 0.30, 0.30))
-            px_met = _bake_socket_raw(blade, b_mats, "Metallic", 4096, 2048, samples=4, margin=6, fallback=(0.85, 0.85, 0.85))
+            px_col = _bake_surface_map(blade, b_mats, 4096, 2048, margin=6)
+            px_rm = _bake_surface_map(blade, b_mats, 4096, 2048, margin=6, packed=True)
             px_nrm, px_ao = _bake_normal_and_ao(blade, b_mats, 4096, 2048, margin=6, ao_samples=20)
-            for nt, nd in cl:
-                nt.nodes.remove(nd)
+            _restore_uv_nodes(cl)
             ao_r = np.clip(px_ao[:, :, 0:1], 0.25, 1.0)
             orm = np.ones((2048, 4096, 4), dtype=np.float32)
             orm[:, :, 0] = ao_r[:, :, 0]
-            orm[:, :, 1] = np.clip(px_rgh[:, :, 0], 0.04, 0.98)
-            orm[:, :, 2] = np.clip(px_met[:, :, 0], 0.0, 1.0)
-            bc, bo, bn = work_dir / "blade_col.jpg", work_dir / "blade_orm.png", work_dir / "blade_nrm.png"
+            orm[:, :, 1] = np.clip(px_rm[:, :, 1], 0.04, 0.98)
+            orm[:, :, 2] = np.clip(px_rm[:, :, 2], 0.0, 1.0)
+            bc, bo, bn = work_dir / f"{label}_col.jpg", work_dir / f"{label}_orm.png", work_dir / f"{label}_nrm.png"
             _save_image_np(px_col, 4096, 2048, bc, is_srgb=True, fmt="JPEG")
             _save_image_np(orm, 4096, 2048, bo, is_srgb=False, fmt="PNG")
             _save_image_np(px_nrm, 4096, 2048, bn, is_srgb=False, fmt="PNG")
-            blade.data.uv_layers.remove(blade.data.uv_layers["Decoration UV"])
+            for name in list(blade.data.uv_layers.keys()):
+                if name != "BakeUV":
+                    blade.data.uv_layers.remove(blade.data.uv_layers[name])
             blade.data.uv_layers["BakeUV"].name = "UVMap"
             blade.data.uv_layers["UVMap"].active = True
             blade.data.uv_layers["UVMap"].active_render = True
@@ -1599,7 +1806,7 @@ def export_exhibit_html(
                 if slot.material:
                     slot.material.name = "Gilt_BirdWorm"
             all_out.append(o)
-    elif mode == "weapon" and bake_strategy == "weapon_hybrid":
+    elif mode == "weapon" and bake_strategy == "weapon_hybrid":  # instance tiles + motif atlases
         # Universal lossless-grade weapon pipeline:
         #   - Pure procedural materials (blades, lacquer, ray-skin, gilt, jade, bronze): continuous box-UV 512px PBR tiles!
         #     Zero Smart-UV pearl starvation -> blades & scabbards jump 10x-25x in effective resolution and bake ~10x faster.
@@ -1625,17 +1832,15 @@ def export_exhibit_html(
             _bake_material_tiles(tile_objs, work_dir, tile_res=512, uv_scale=w_uv_scale, sample_span=w_span)
             all_out.extend(tile_objs)
         if uv_objs:
-            sw, sr, st = _sample_sheen_params(uv_objs)
-            cw, cr = _sample_coat_params(uv_objs)
-            all_out.append(_bake_atlas_group(uv_objs, work_dir, "uv_atlas", atlas_res, atlas_res, margin=6, ao_samples=18, island_margin=0.002, sheen=sw, sheen_rough=sr, sheen_tint=st, coat=cw, coat_rough=cr))
+            all_out.append(_bake_atlas_group(uv_objs, work_dir, "uv_atlas", atlas_res, atlas_res,
+                                             margin=6, ao_samples=18, island_margin=0.002))
         if glass_objs:
-            _simplify_glass_materials(glass_objs)
+            _simplify_materials(glass_objs)
             all_out.extend(glass_objs)
     else:
         # Generic high-fidelity atlas bake (sculptures / vessels using atlas mode)
-        cw, cr = _sample_coat_params(meshes)
         _decimate_to_budget(meshes, target_verts, min_verts_to_touch=1800)
-        all_out.append(_bake_atlas_group(meshes, work_dir, "atlas", atlas_res, atlas_res, margin=6, ao_samples=18, island_margin=0.002, coat=cw, coat_rough=cr))
+        all_out.append(_bake_atlas_group(meshes, work_dir, "atlas", atlas_res, atlas_res, margin=6, ao_samples=18, island_margin=0.002))
 
     # 4. Canonical alignment & scale normalization
     saved_mw = {o: o.matrix_world.copy() for o in all_out}
@@ -1649,6 +1854,7 @@ def export_exhibit_html(
         for o in all_out:
             o.matrix_world = inv_root @ o.matrix_world
 
+    bpy.context.view_layer.update()
     all_pts = np.array([np.array(o.matrix_world @ Vector(c)) for o in all_out for c in o.bound_box])
     p_min, p_max = all_pts.min(axis=0), all_pts.max(axis=0)
     span = p_max - p_min
@@ -1700,59 +1906,49 @@ def export_exhibit_html(
         o.matrix_world = mat_xform @ o.matrix_world
 
     # 5. Export GLB into `glb/` subfolder with auto WebP quality budget
-    for q in (95, 92, 88, 82, 74):
-        bpy.ops.object.select_all(action="DESELECT")
-        for o in all_out:
-            o.select_set(True)
-        export_kwargs = dict(
-            filepath=str(glb_path),
-            use_selection=True,
-            export_format="GLB",
-            export_apply=True,
-            export_texcoords=True,
-            export_normals=True,
-            export_materials="EXPORT",
-            export_image_format="WEBP",
-            export_image_quality=q,
-            export_yup=True,
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in all_out:
+        o.select_set(True)
+    export_kwargs = dict(
+        filepath=str(glb_path),
+        use_selection=True,
+        export_format="GLB",
+        export_apply=True,
+        export_texcoords=True,
+        export_normals=True,
+        export_materials="EXPORT",
+        export_image_format="WEBP",
+        export_image_quality=95,
+        export_yup=True,
+    )
+    if use_draco:
+        export_kwargs.update(
+            export_draco_mesh_compression_enable=True,
+            export_draco_mesh_compression_level=7,
+            export_draco_position_quantization=14,
+            export_draco_normal_quantization=10,
+            export_draco_texcoord_quantization=12,
         )
-        if use_draco:
-            export_kwargs.update(
-                export_draco_mesh_compression_enable=True,
-                export_draco_mesh_compression_level=7,
-                export_draco_position_quantization=14,
-                export_draco_normal_quantization=10,
-                export_draco_texcoord_quantization=12,
-            )
-        bpy.ops.export_scene.gltf(**export_kwargs)
-        glb_mb = glb_path.stat().st_size / 1024 / 1024
-        draco_extra = 0.25 if use_draco else 0.0
-        est_mb = (glb_mb + 0.88 + draco_extra + 0.25 + 0.20) * 1.334
-        print(f"  GLB q={q}: {glb_mb:.2f} MB (est HTML ~{est_mb:.2f} MB)", flush=True)
-        if est_mb <= max_html_mb - 0.15:
-            break
-    else:
-        print(f"  [超上限提示] 已降至最低画质 q=74，预估 HTML 仍达 ~{est_mb:.2f} MB（目标 <= {max_html_mb:.1f} MB）", flush=True)
+    bpy.ops.export_scene.gltf(**export_kwargs)
+    print(f"  GLB q=95: {glb_path.stat().st_size/2**20:.2f} MiB", flush=True)
 
     # 6. Bake real Cycles Shadow Catcher using original lights
     _setup_cycles(s, samples=40, denoise=True, raw=False)
-    s.view_settings.view_transform = "AgX"
-    s.view_settings.look = "AgX - Medium High Contrast"
-    s.view_settings.exposure = exposure_ev
+    s.view_settings.view_transform, s.view_settings.look = view, look
+    s.view_settings.exposure, s.view_settings.gamma = ev, gamma
 
-    for name, ltype, energy, col, sx, sy, lmw in orig_lights:
-        if ltype == "AREA":
-            ld = bpy.data.lights.new(name, "AREA")
-            ld.shape = "RECTANGLE"
-            ld.size = max(0.05, sx * scale)
-            ld.size_y = max(0.05, sy * scale)
-            ld.energy = energy * (scale ** 2)
-        else:
-            ld = bpy.data.lights.new(name, ltype)
-            ld.energy = energy * (scale ** 2 if ltype in ("POINT", "SPOT") else 1.0)
-        ld.color = col
-        lo = bpy.data.objects.new(name, ld)
-        s.collection.objects.link(lo)
+    for lo, lmw in orig_lights:
+        lo.parent = None
+        lo.hide_render = False
+        ld = lo.data = lo.data.copy()
+        if ld.type in ("POINT", "SPOT", "AREA"):
+            ld.energy *= scale ** 2
+        if ld.type == "AREA":
+            ld.size *= scale
+            if ld.shape in ("RECTANGLE", "ELLIPSE"):
+                ld.size_y *= scale
+        elif ld.type in ("POINT", "SPOT"):
+            ld.shadow_soft_size *= scale
         lo.matrix_world = Matrix.Translation(mat_xform @ lmw.to_translation()) @ lmw.to_3x3().normalized().to_4x4()
 
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0.0, 0.0, shadow_z))
@@ -1784,13 +1980,38 @@ def export_exhibit_html(
     # 7. Quick Cycles hero verification shot of the exported GLB (Blender Z-up mapped from Three.js Y-up)
     hp = home_pos or default_home_pos
     ht = home_tgt or default_home_tgt
+    # Finalize the budget before importing the exact bytes used offline.
+    _write_html(
+        html_path,
+        title=title,
+        subtitle=subtitle,
+        hdr_path=hdr_path,
+        glb_path=glb_path,
+        shadow_path=shadow_path,
+        shadow_w=shadow_w,
+        shadow_h=shadow_h,
+        shadow_y=shadow_z,
+        shadow_opacity=0.52 if mode != "architecture" else 0.42,
+        home_pos=hp,
+        home_tgt=ht,
+        exposure_ev=ev,
+        view_lut=view_lut,
+        sun=sun,
+        max_distance=max_dist,
+        safe_min_dist=safe_min,
+        bg_inner="#e0dbd1" if mode == "architecture" else "#ece8e0",
+        bg_mid="#cfc9be" if mode == "architecture" else "#dcd7cd",
+        bg_outer="#b6afa3" if mode == "architecture" else "#c6c0b5",
+        use_draco=use_draco,
+        max_html_mb=max_html_mb,
+    )
     bpy.ops.wm.read_factory_settings(use_empty=True)
     s = bpy.context.scene
+    s.cycles.device = _init_cycles()
     _setup_cycles(s, samples=32, denoise=True, raw=False)
     bpy.ops.import_scene.gltf(filepath=str(glb_path))
-    s.view_settings.view_transform = "AgX"
-    s.view_settings.look = "AgX - Medium High Contrast"
-    s.view_settings.exposure = exposure_ev
+    s.view_settings.view_transform, s.view_settings.look = view, look
+    s.view_settings.exposure, s.view_settings.gamma = ev, gamma
     w = bpy.data.worlds.new("VerWorld")
     s.world = w
     w.use_nodes = True
@@ -1811,9 +2032,16 @@ def export_exhibit_html(
     nt.links.new(mx.outputs["Shader"], ow.inputs["Surface"])
 
     # Convert Three.js (x, y, z) -> Blender Z-up (x, -z, y)
+    if sun:
+        ld = bpy.data.lights.new("Verification Sun", "SUN")
+        ld.energy, ld.color, ld.angle = sun["energy"], sun["color"], sun["angle"]
+        light = bpy.data.objects.new(ld.name, ld)
+        s.collection.objects.link(light)
+        x, y, z = sun["direction"]
+        light.rotation_euler = Vector((x, -z, y)).to_track_quat("Z", "Y").to_euler()
     cam_d = bpy.data.cameras.new("VerCam")
-    cam_d.angle_y = math.radians(34.0)
     cam_d.sensor_fit = "VERTICAL"
+    cam_d.angle_y = math.radians(34.0)
     cam_o = bpy.data.objects.new("VerCam", cam_d)
     s.collection.objects.link(cam_o)
     cam_o.location = (hp[0], -hp[2], hp[1])
@@ -1824,29 +2052,9 @@ def export_exhibit_html(
     s.render.filepath = str(verify_png)
     bpy.ops.render.render(write_still=True)
 
-    # 8. Write standalone offline HTML
-    _write_html(
-        html_path,
-        title=title,
-        subtitle=subtitle,
-        hdr_path=hdr_path,
-        glb_path=glb_path,
-        shadow_path=shadow_path,
-        shadow_w=shadow_w,
-        shadow_h=shadow_h,
-        shadow_y=shadow_z,
-        shadow_opacity=0.52 if mode != "architecture" else 0.42,
-        home_pos=hp,
-        home_tgt=ht,
-        exposure_ev=exposure_ev,
-        max_distance=max_dist,
-        safe_min_dist=safe_min,
-        bg_inner="#e0dbd1" if mode == "architecture" else "#ece8e0",
-        bg_mid="#cfc9be" if mode == "architecture" else "#dcd7cd",
-        bg_outer="#b6afa3" if mode == "architecture" else "#c6c0b5",
-        use_draco=use_draco,
-        arch_lighting=(mode == "architecture"),
-    )
+    glb_path = glb_path.replace(glb_dir / glb_path.name)
+    html_path = html_path.replace(out_dir / html_path.name)
     mb = html_path.stat().st_size / 1024 / 1024
     print(f"  SAVED: {html_path} ({mb:.2f} MB) | GLB: {glb_path.name} ({glb_path.stat().st_size/1024/1024:.2f} MB) | VERIFY: {verify_png}", flush=True)
+    print(f"  EXPORT TIME: {time.monotonic() - started:.2f}s", flush=True)
     return html_path, glb_path, verify_png
