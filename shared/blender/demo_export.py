@@ -18,7 +18,6 @@ import json
 import math
 import struct
 import time
-import re
 from pathlib import Path
 
 import bpy
@@ -41,6 +40,12 @@ REQUIRED_DRACO_FILES = (
     "draco_wasm_wrapper.js",
     "draco_decoder.wasm",
 )
+
+
+def _require_finished(result, operation):
+    # Blender can report cancellation without raising, leaving old cache files in place.
+    if "FINISHED" not in result:
+        raise RuntimeError(f"{operation} 未完成：{result}")
 
 
 def _init_cycles():
@@ -120,16 +125,6 @@ def _is_transmissive_mat(mat):
     return bool((tr and (tr.is_linked or tr.default_value > 0.0)) or (al and (al.is_linked or al.default_value < 0.95)))
 
 
-def _is_sheen_mat(mat):
-    if not mat or not mat.use_nodes:
-        return False
-    bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-    if not bsdf:
-        return False
-    sw = bsdf.inputs.get("Sheen Weight")
-    return bool(sw and (sw.is_linked or sw.default_value > 0.01))
-
-
 def _is_position_specific_mat(mat):
     """True if a material uses explicit UVs, image textures, or spatial wave/axis motifs."""
     if not mat or not mat.use_nodes:
@@ -150,38 +145,33 @@ def _is_position_specific_mat(mat):
     return any(l.from_node.type == "TEX_COORD" and l.from_socket.name in ("UV", "Generated") for l in nt.links)
 
 
-def _apply_principled_extras(src_mat, dst_bsdf):
-    """Preserve Coat, Sheen, and Transmission properties from source Principled BSDF."""
-    if _is_transmissive_mat(src_mat):
-        for prop, low, high in (("Transmission Weight", 0.0, 1.0), ("IOR", 1.0, 3.0), ("Alpha", 0.0, 1.0)):
-            if prop in dst_bsdf.inputs:
-                value = _sample_material_socket(src_mat, prop, dst_bsdf.inputs[prop].default_value)
-                dst_bsdf.inputs[prop].default_value = float(np.clip(np.mean(value), low, high))
-    cw = _sample_material_socket(src_mat, "Coat Weight", 0.0)
-    if isinstance(cw, tuple):
-        cw = cw[0]
-    if cw > 0.01 and "Coat Weight" in dst_bsdf.inputs:
-        dst_bsdf.inputs["Coat Weight"].default_value = float(np.clip(cw, 0.0, 1.0))
-        cr = _sample_material_socket(src_mat, "Coat Roughness", 0.03)
-        if isinstance(cr, tuple):
-            cr = cr[0]
-        if "Coat Roughness" in dst_bsdf.inputs:
-            dst_bsdf.inputs["Coat Roughness"].default_value = float(np.clip(cr, 0.0, 1.0))
-    sw = _sample_material_socket(src_mat, "Sheen Weight", 0.0)
-    if isinstance(sw, tuple):
-        sw = sw[0]
-    if sw > 0.01 and "Sheen Weight" in dst_bsdf.inputs:
-        dst_bsdf.inputs["Sheen Weight"].default_value = float(np.clip(sw, 0.0, 1.0))
-        sr = _sample_material_socket(src_mat, "Sheen Roughness", 0.5)
-        if isinstance(sr, tuple):
-            sr = sr[0]
-        if "Sheen Roughness" in dst_bsdf.inputs:
-            dst_bsdf.inputs["Sheen Roughness"].default_value = float(np.clip(sr, 0.05, 1.0))
-        st = _sample_material_socket(src_mat, "Sheen Tint", (0.5, 0.5, 0.5))
-        if isinstance(st, (int, float)):
-            st = (float(st), float(st), float(st))
-        if "Sheen Tint" in dst_bsdf.inputs:
-            dst_bsdf.inputs["Sheen Tint"].default_value = (*tuple(float(np.clip(c, 0.0, 1.0)) for c in st[:3]), 1.0)
+def _principled_extras(src):
+    """Scalar finishes shared by all baking paths, including opaque dielectrics."""
+    values = {}
+    for name, default in (("IOR", 1.5), ("Specular IOR Level", 0.5),
+                          ("Transmission Weight", 0.0), ("Alpha", 1.0),
+                          ("Coat Weight", 0.0), ("Sheen Weight", 0.0)):
+        value = float(np.mean(_sample_material_socket(src, name, default)))
+        if value != default:
+            values[name] = value
+    for finish, default in (("Coat", 0.03), ("Sheen", 0.5)):
+        if f"{finish} Weight" in values:
+            name = f"{finish} Roughness"
+            values[name] = float(np.mean(_sample_material_socket(src, name, default)))
+    if "Sheen Weight" in values:
+        tint = _sample_material_socket(src, "Sheen Tint", (0.5, 0.5, 0.5))
+        if isinstance(tint, (int, float)):
+            tint = (tint,) * 3
+        values["Sheen Tint"] = (*tint[:3], 1.0)
+    return values
+
+
+def _apply_principled_extras(mat, values, cull):
+    mat.use_backface_culling = cull
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    for name, value in values.items():
+        if name in bsdf.inputs:
+            bsdf.inputs[name].default_value = value
 
 
 def _eval_node_value(node, nt, fallback, depth=0):
@@ -195,7 +185,7 @@ def _eval_node_value(node, nt, fallback, depth=0):
     if node.type == "MAP_RANGE":
         try:
             return 0.5 * (float(node.inputs["To Min"].default_value) + float(node.inputs["To Max"].default_value))
-        except Exception:
+        except (KeyError, TypeError, ValueError):
             return fallback
     if node.type in ("MIX_RGB", "MIX"):
         vals = []
@@ -254,7 +244,7 @@ def _constant_material(src):
     for name, default in (("Metallic", 0.0), ("Roughness", 0.55)):
         value = _sample_material_socket(src, name, default)
         bsdf.inputs[name].default_value = float(np.clip(np.mean(value), 0.0, 1.0))
-    _apply_principled_extras(src, bsdf)
+    _apply_principled_extras(mat, _principled_extras(src), src.use_backface_culling)
     return mat
 
 
@@ -300,7 +290,7 @@ def _decimate_to_budget(objs, target_verts, min_verts_to_touch=1200, min_ratio=0
         obj_ratio = min(0.95, max(min_ratio, ratio * (0.65 if vlen > 60_000 else 1.25 if vlen < 15_000 else 1.0)))
         mod = o.modifiers.new("_wf_dec", "DECIMATE")
         mod.ratio = obj_ratio
-        bpy.ops.object.modifier_apply(modifier=mod.name)
+        _require_finished(bpy.ops.object.modifier_apply(modifier=mod.name), "应用减面")
         processed_data[orig_data] = o.data
     after = sum(len(o.data.vertices) for o in objs)
     print(f"  DECIMATE DONE: {after:,} verts ({len(processed_data)} unique datablocks)", flush=True)
@@ -383,7 +373,7 @@ def _capture_studio_hdr(s, hdr_path, frame, probe_z=0.0, exclude_sun=False):
         s.render.image_settings.file_format = "HDR"
         s.render.filepath = str(hdr_path)
         # RGBE is linear HDR. A bright softbox is not a reason to clip all emitters.
-        bpy.ops.render.render(write_still=True)
+        _require_finished(bpy.ops.render.render(write_still=True), "渲染")
     finally:
         s.camera, s.render.film_transparent = previous_camera, transparent
         bpy.data.objects.remove(probe, do_unlink=True)
@@ -507,7 +497,7 @@ def _bake_surface_map(obj, mats, res_w, res_h, samples=4, margin=8, *, packed=Fa
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
-    bpy.ops.object.bake(type="EMIT", margin=margin, use_clear=True)
+    _require_finished(bpy.ops.object.bake(type="EMIT", margin=margin, use_clear=True), "颜色或材质烘焙")
     px = _pixels(img)
     for nt, out_node, orig, emit, tex, combine in saved:
         if combine:
@@ -546,7 +536,7 @@ def _bake_normal_and_ao(obj, mats, res_w, res_h, margin=8, ao_samples=20, bake_a
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
-    bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT", margin=margin, use_clear=True)
+    _require_finished(bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT", margin=margin, use_clear=True), "法线烘焙")
     px_n = _pixels(img_n)
     for nt, tex in tns:
         nt.nodes.remove(tex)
@@ -572,7 +562,7 @@ def _bake_normal_and_ao(obj, mats, res_w, res_h, margin=8, ao_samples=20, bake_a
         tex.select = True
         nt.nodes.active = tex
         tns.append((nt, tex))
-    bpy.ops.object.bake(type="AO", margin=margin, use_clear=True)
+    _require_finished(bpy.ops.object.bake(type="AO", margin=margin, use_clear=True), "AO 烘焙")
     px_ao = _pixels(img_ao)
     for nt, tex in tns:
         nt.nodes.remove(tex)
@@ -665,7 +655,7 @@ def _bake_atlas_group(objs, work_dir, tag, res_w, res_h, margin=8, ao_samples=20
         for o in objs:
             o.select_set(True)
         bpy.context.view_layer.objects.active = objs[0]
-        bpy.ops.object.join()
+        _require_finished(bpy.ops.object.join(), "合并网格")
     obj = objs[0]
     mats = list({slot.material for slot in obj.material_slots if slot.material})
     if len(obj.data.polygons) > 15000 and island_margin > 0.002:
@@ -686,7 +676,7 @@ def _bake_atlas_group(objs, work_dir, tag, res_w, res_h, margin=8, ao_samples=20
     bpy.context.view_layer.objects.active = obj
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(angle_limit=math.radians(80.0), island_margin=island_margin, scale_to_bounds=True)
+    _require_finished(bpy.ops.uv.smart_project(angle_limit=math.radians(80.0), island_margin=island_margin, scale_to_bounds=True), "UV 展开")
     bpy.ops.object.mode_set(mode="OBJECT")
 
     cleanup = _pin_uv_nodes(mats, orig_uv_name) if orig_uv_name else []
@@ -714,22 +704,24 @@ def _bake_atlas_group(objs, work_dir, tag, res_w, res_h, margin=8, ao_samples=20
     # Separate only the optical finishes. All variants share this atlas.
     base = _make_baked_pbr_mat(f"{tag}_baked", c_p, o_p, n_p, sheen=sheen, sheen_rough=sheen_rough,
                                sheen_tint=sheen_tint, coat=coat, coat_rough=coat_rough)
-    variants = {None: base}
+    # Texture inputs (including normal and AO) are already baked per face.
+    # Share a draw call only for identical remaining glTF factors and sidedness.
+    variants = {}
     finishes = []
     remap = []
     for slot in obj.material_slots:
         src = slot.material
-        if src not in variants:
+        values = _principled_extras(src)
+        cull = bool(src and src.use_backface_culling)
+        key = (cull, tuple(values.items()))
+        if key not in variants:
             mat = base
-            if (_is_transmissive_mat(src) or _is_sheen_mat(src)
-                    or np.mean(_sample_material_socket(src, "Coat Weight", 0.0)) > 0.01):
+            if values or cull:
                 mat = base.copy()
-                bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
-                _apply_principled_extras(src, bsdf)
-            variants[src] = mat
-        if variants[src] not in finishes:
-            finishes.append(variants[src])
-        remap.append(finishes.index(variants[src]))
+                _apply_principled_extras(mat, values, cull)
+            variants[key] = len(finishes)
+            finishes.append(mat)
+        remap.append(variants[key])
     if finishes:
         mesh = obj.data
         indices = np.empty(len(mesh.polygons), np.int32)
@@ -794,6 +786,9 @@ def _make_tile_seamless(arr, *, normal=False):
         shape = [1, 1, 1]
         shape[axis] = n
         m = w.reshape(shape)
+        if normal:
+            # Variance compensation can flip a steep normal below the tangent plane.
+            return rgb * m + shifted * (1.0 - m)
         mean = rgb.mean(axis=(0, 1), keepdims=True)
         denom = np.sqrt(np.maximum(1e-4, m * m + (1.0 - m) * (1.0 - m)))
         return mean + ((rgb - mean) * m + (shifted - mean) * (1.0 - m)) / denom
@@ -808,6 +803,32 @@ def _make_tile_seamless(arr, *, normal=False):
         rgb = vec * 0.5 + 0.5
     out[:, :, :3] = np.clip(rgb, 0.0, 1.0)
     return out
+
+
+def _swatch_material(src, uv_scale):
+    """Unroll masonry onto the sample plane. Object Z is constant there."""
+    if not any(n.type == "TEX_BRICK" for n in src.node_tree.nodes):
+        return src
+    mat = src.copy()
+    nt = mat.node_tree
+    for brick in list(nt.nodes):
+        if brick.type != "TEX_BRICK":
+            continue
+        sizes = [brick.inputs[k] for k in ("Scale", "Brick Width", "Row Height")]
+        if any(s.is_linked or s.default_value <= 0 for s in sizes):
+            continue
+        scale, width, height = (s.default_value for s in sizes)
+        # Both ends must meet on a full course, including staggered bonds.
+        rows = brick.offset_frequency if brick.offset else 1
+        periods = (width / scale, height * rows / scale)
+        span = [p * max(1, round(1 / (uv_scale * p))) for p in periods]
+        uv = nt.nodes.new("ShaderNodeTexCoord")
+        mapping = nt.nodes.new("ShaderNodeVectorMath")
+        mapping.operation = "MULTIPLY"
+        mapping.inputs[1].default_value = (*span, 1.0)
+        nt.links.new(uv.outputs["UV"], mapping.inputs[0])
+        nt.links.new(mapping.outputs[0], brick.inputs["Vector"])
+    return mat
 
 
 def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span=2.0):
@@ -828,15 +849,9 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
         uv_l[li].uv = uv
     swatch = bpy.data.objects.new("_wf_swatch", bm_plane_mesh)
     bpy.context.scene.collection.objects.link(swatch)
-    swatch.location = (0.0, 0.0, -9999.0)
 
-    # Collect unique materials in deterministic order
-    uniq = {}
-    for o in objs:
-        for slot in o.material_slots:
-            if slot.material and slot.material.name not in uniq:
-                uniq[slot.material.name] = slot.material
-
+    # Keep order, but never merge distinct Blender datablocks by display name.
+    uniq = dict.fromkeys(slot.material for o in objs for slot in o.material_slots if slot.material)
     print(f"  TILE BAKE: {len(uniq)} unique materials @ {tile_res}x{tile_res}", flush=True)
     rebuilt = {}
     # Isolate the two-triangle swatch and avoid GPU setup for each tiny bake.
@@ -851,23 +866,26 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
     prefs.compute_device_type = "NONE"
     scene.cycles.device = "CPU"
     try:
-        for idx, (mname, orig_mat) in enumerate(uniq.items()):
+        for idx, orig_mat in enumerate(uniq):
             if not orig_mat.use_nodes:
-                rebuilt[mname] = orig_mat
+                rebuilt[orig_mat] = orig_mat
                 continue
             if _is_transmissive_mat(orig_mat):
-                rebuilt[mname] = _constant_material(orig_mat)
+                rebuilt[orig_mat] = _constant_material(orig_mat)
                 continue
             swatch.data.materials.clear()
-            swatch.data.materials.append(orig_mat)
+            sample = _swatch_material(orig_mat, uv_scale)
+            swatch.data.materials.append(sample)
 
-            px_col = _bake_surface_map(swatch, [orig_mat], tile_res, tile_res, samples=1, margin=0)
-            px_rm = _bake_surface_map(swatch, [orig_mat], tile_res, tile_res, samples=1, margin=0, packed=True)
+            px_col = _bake_surface_map(swatch, [sample], tile_res, tile_res, samples=1, margin=0)
+            px_rm = _bake_surface_map(swatch, [sample], tile_res, tile_res, samples=1, margin=0, packed=True)
             bs = next((n for n in orig_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
             px_nrm = None
             if bs and bs.inputs["Normal"].is_linked:
-                px_nrm, _ = _bake_normal_and_ao(swatch, [orig_mat], tile_res, tile_res, margin=0, ao_samples=1, bake_ao=False)
+                px_nrm, _ = _bake_normal_and_ao(swatch, [sample], tile_res, tile_res, margin=0, ao_samples=1, bake_ao=False)
 
+            if sample != orig_mat:
+                bpy.data.materials.remove(sample, do_unlink=True)
             has_grid = any(n.type in ("TEX_BRICK", "TEX_CHECKER", "TEX_WAVE") for n in orig_mat.node_tree.nodes)
             if not has_grid:
                 if px_col.flags.writeable:
@@ -877,7 +895,7 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
                 if px_nrm is not None:
                     px_nrm = _make_tile_seamless(px_nrm, normal=True)
 
-            nm = bpy.data.materials.new(f"wf_{mname}")
+            nm = bpy.data.materials.new(f"wf_{orig_mat.name}")
             nm.use_nodes = True
             nt = nm.node_tree
             nt.nodes.clear()
@@ -926,8 +944,8 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
                 nt.links.new(tn.outputs["Color"], nmap.inputs["Color"])
                 nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
-            _apply_principled_extras(orig_mat, bsdf)
-            rebuilt[mname] = nm
+            _apply_principled_extras(nm, _principled_extras(orig_mat), orig_mat.use_backface_culling)
+            rebuilt[orig_mat] = nm
     finally:
         prefs.compute_device_type = prev_backend
         scene.cycles.device = prev_device
@@ -940,71 +958,95 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
 
     for o in objs:
         for slot in o.material_slots:
-            if slot.material and slot.material.name in rebuilt:
-                slot.material = rebuilt[slot.material.name]
+            if slot.material in rebuilt:
+                slot.material = rebuilt[slot.material]
 
 
 def _fit_glb(path, limit):
     """Only retry texture encoding, never mesh/Draco. Input is Blender's single-buffer GLB."""
-    if path.stat().st_size <= limit:
-        return
+    if limit <= 0:
+        raise ValueError("仅离线页面资源已超出 HTML 预算，保留旧成品")
     raw = path.read_bytes()
-    json_end = 20 + struct.unpack_from("<I", raw, 12)[0]
+    magic, version, size, json_len, kind = struct.unpack_from("<4sIII4s", raw)
+    if (magic, version, size, kind) != (b"glTF", 2, len(raw), b"JSON"):
+        raise ValueError("GLB 文件头或长度异常")
+    if size <= limit:
+        return raw
+    json_end = 20 + json_len
+    bin_len, kind = struct.unpack_from("<I4s", raw, json_end)
     doc = json.loads(raw[20:json_end])
+    if kind != b"BIN\0" or json_end + 8 + bin_len != size or len(doc["buffers"]) != 1:
+        raise ValueError("仅支持单缓冲区 JSON + BIN 的 GLB 重压缩")
+    declared = doc["buffers"][0]["byteLength"]
+    if not 0 <= bin_len - declared <= 3:
+        raise ValueError("GLB 缓冲区长度异常")
     views = doc["bufferViews"]
     sources = {Path(im.filepath_raw).stem: im for im in bpy.data.images
                if im.filepath_raw and im.file_format != "WEBP"}
     images = {im["bufferView"]: sources[im["name"]] for im in doc.get("images", [])
               if im.get("mimeType") == "image/webp" and im.get("name") in sources}
     if len(raw) - sum(views[i]["byteLength"] for i in images) >= limit:
-        print("  Geometry + offline runtime exceed budget. Keeping texture quality.", flush=True)
-        return
+        raise ValueError("仅几何或不可压缩数据已超出 HTML 预算，保留旧成品")
 
-    # Read the lossless maps for each attempt. Leave all other buffer views byte-identical.
+    # Always encode from the source maps. Keep all other buffer views byte-identical.
     binary = memoryview(raw)[json_end + 8:]
     order = sorted(range(len(views)), key=lambda i: views[i].get("byteOffset", 0))
+    end = 0
+    for idx in order:
+        view = views[idx]
+        start = view.get("byteOffset", 0)
+        if view["buffer"] != 0 or start < end or start + view["byteLength"] > declared:
+            raise ValueError("GLB bufferView 重叠、越界或引用外部缓冲区")
+        end = start + view["byteLength"]
     original = [v.copy() for v in views]
     tmp = path.with_suffix(".webp")
     for quality in (92, 88, 82, 74):
         buf = bytearray()
+        cursor = 0
         for idx in order:
             view = original[idx]
             start = view.get("byteOffset", 0)
-            data = binary[start:start + view["byteLength"]]
+            # Preserve gaps and trailing bytes too. Shift later offsets by multiples of four.
+            buf.extend(binary[cursor:start])
+            cursor = start + view["byteLength"]
+            data = binary[start:cursor]
             if idx in images:
                 try:
                     _save_webp(images[idx], tmp, quality)
                     if tmp.stat().st_size < len(data):
                         data = tmp.read_bytes()
+                        if (data[:4] != b"RIFF" or data[8:12] != b"WEBP"
+                                or int.from_bytes(data[4:8], "little") + 8 != len(data)):
+                            raise ValueError("WebP 文件头或长度异常")
                 finally:
                     tmp.unlink(missing_ok=True)
             views[idx].update(byteOffset=len(buf), byteLength=len(data))
             buf.extend(data)
-            buf.extend(bytes(-len(buf) % 4))
-        doc["buffers"][0]["byteLength"] = len(buf)
+            buf.extend(bytes((cursor - len(buf)) % 4))
+        buf.extend(binary[cursor:])
+        doc["buffers"][0]["byteLength"] = declared + len(buf) - bin_len
         meta = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
         meta += b" " * (-len(meta) % 4)
         size = 28 + len(meta) + len(buf)
         print(f"  WebP q={quality}: {size / 2**20:.2f} MiB", flush=True)
-        if size <= limit or quality == 74:
-            if size < len(raw):
-                with path.open("wb") as f:
-                    f.write(struct.pack("<4sIII4s", b"glTF", 2, size, len(meta), b"JSON"))
-                    f.write(meta)
-                    f.write(struct.pack("<I4s", len(buf), b"BIN\0"))
-                    f.write(buf)
-            return
+        if size <= limit:
+            encoded = b"".join((struct.pack("<4sIII4s", b"glTF", 2, size, len(meta), b"JSON"),
+                                meta, struct.pack("<I4s", len(buf), b"BIN\0"), buf))
+            path.write_bytes(encoded)
+            return encoded
+    raise ValueError("WebP 重压缩后仍超出 HTML 预算，保留旧成品")
 
 
-def _build_offline_importmap(include_draco=False):
-    missing = [f for f in REQUIRED_THREE_FILES if not (THREE_CACHE / f).is_file()]
-    if include_draco:
-        missing += [f for f in REQUIRED_DRACO_FILES if not (THREE_CACHE / f).is_file()]
+def _check_offline_files(include_draco):
+    files = REQUIRED_THREE_FILES + (REQUIRED_DRACO_FILES if include_draco else ())
+    missing = [f for f in files if not (THREE_CACHE / f).is_file() or not (THREE_CACHE / f).stat().st_size]
     if missing:
         raise FileNotFoundError(
             f"缺少本地 Three.js r170 缓存：{THREE_CACHE}（缺失：{missing}）。请先将 Three.js r170 模块放入该目录。"
         )
 
+
+def _build_offline_importmap(include_draco=False):
     def js_data_uri(text):
         return "data:text/javascript;base64," + base64.b64encode(text.encode("utf-8")).decode("ascii")
 
@@ -1238,7 +1280,7 @@ __IMPORTMAP__
       <button class="btn" id="btnHideUI" title="隐藏全部文字与按钮 (按 H 或点右下角恢复)">隐藏界面</button>
     </div>
   </div>
-  <button class="restore-btn" id="btnShowUI" title="显示界面 (H)" aria-label="显示界面">
+  <button class="restore-btn" id="btnShowUI" inert title="显示界面 (H)" aria-label="显示界面">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"></path>
       <circle cx="12" cy="12" r="3"></circle>
@@ -1246,6 +1288,12 @@ __IMPORTMAP__
   </button>
   <div class="loading" id="loading"></div>
   <script>
+    function reportLoadFailure() {
+      const el = document.getElementById('loading');
+      if (!el.textContent) el.textContent = '加载失败，请检查离线文件和浏览器 WebGL 2 支持。';
+    }
+    window.addEventListener('error', reportLoadFailure);
+    window.addEventListener('unhandledrejection', reportLoadFailure);
     window.WF_ASSETS = {
       __DRACO_ASSET_JS__
       hdr: "__HDR_B64__",
@@ -1409,6 +1457,8 @@ __IMPORTMAP__
 
     function setUIHidden(hidden) {
       document.body.classList.toggle('ui-hidden', hidden);
+      document.querySelector('.controls-wrap').inert = hidden;
+      btnShowUI.inert = !hidden;
     }
 
     const BG_PRESETS = [
@@ -1561,6 +1611,8 @@ __IMPORTMAP__
         controls.minDistance = dynamicMinDist;
         enforceExteriorBoundary();
       }
+      window.removeEventListener('error', reportLoadFailure);
+      window.removeEventListener('unhandledrejection', reportLoadFailure);
       loadingEl.classList.add('hidden');
       window.WF_ASSETS = null;
       __RELEASE_DRACO__
@@ -1614,13 +1666,30 @@ __IMPORTMAP__
             .replace("__SHD_OPACITY__", f"{shadow_opacity:.3f}"))
     prefix, suffix = html.encode().split(b"__GLB_B64__")
     available = int(max_html_mb * 2**20) - len(prefix) - len(suffix)
-    _fit_glb(glb_path, available // 4 * 3)
+    glb = _fit_glb(glb_path, available // 4 * 3)
     with out_html.open("wb") as f:
         f.write(prefix)
-        f.write(base64.b64encode(glb_path.read_bytes()))
+        f.write(base64.b64encode(glb))
         f.write(suffix)
-    if out_html.stat().st_size > max_html_mb * 2**20:
-        print(f"  [超上限] HTML 仍超过 {max_html_mb:.1f} MiB", flush=True)
+
+
+def _publish_pair(glb, html, out_dir):
+    """Roll back the GLB if installing the companion page fails (e.g. file in use)."""
+    model, page = out_dir / "glb" / glb.name, out_dir / html.name
+    backup = glb.with_suffix(".previous.glb")
+    if model.is_file():
+        model.replace(backup)
+    try:
+        glb.replace(model)
+        html.replace(page)
+    except (OSError, KeyboardInterrupt):
+        if backup.is_file():
+            backup.replace(model)
+        elif model.is_file():
+            model.replace(glb)
+        raise
+    backup.unlink(missing_ok=True)
+    return model, page
 
 
 def export_exhibit_html(
@@ -1645,12 +1714,12 @@ def export_exhibit_html(
     """Export one `.blend` from `output/models/<rel>` into `output/demos/<rel>/{<stem>.html, glb/<stem>.glb}`."""
     rel = demo_dir.resolve().relative_to(PROJECT / "demos")
     blend_path = PROJECT / "output" / "models" / rel / f"{stem}.blend"
-    if not blend_path.is_file():
-        raise FileNotFoundError(f"找不到源工程：{blend_path}")
+    if not blend_path.is_file() or not blend_path.stat().st_size:
+        raise FileNotFoundError(f"源工程缺失或为空：{blend_path}")
+    _check_offline_files(use_draco)
 
     out_dir = PROJECT / "output" / "demos" / rel
-    glb_dir = out_dir / "glb"
-    glb_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "glb").mkdir(parents=True, exist_ok=True)
     work_dir = PROJECT / "output" / "_cache" / "demo_bake" / rel / stem
     work_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1666,12 +1735,12 @@ def export_exhibit_html(
     if target_verts is None:
         target_verts = {"weapon": 300_000, "sculpture": 185_000, "vessel": 190_000, "architecture": 195_000}.get(mode, 200_000)
     if atlas_res is None:
-        atlas_res = {"weapon": 2048, "sculpture": 2048, "vessel": 2048, "architecture": 2048}.get(mode, 2048)
+        atlas_res = 2048
     if bake_strategy == "auto":
         bake_strategy = "per_mat_fast" if mode == "architecture" else ("weapon_hybrid" if mode == "weapon" else "atlas")
 
     started = time.monotonic()
-    bpy.ops.wm.open_mainfile(filepath=str(blend_path))
+    _require_finished(bpy.ops.wm.open_mainfile(filepath=str(blend_path)), "打开源工程")
     s = bpy.context.scene
     s.cycles.device = _init_cycles()
     view, look, ev, gamma = (s.view_settings.view_transform, s.view_settings.look,
@@ -1711,7 +1780,7 @@ def export_exhibit_html(
         for o in curves:
             o.select_set(True)
         bpy.context.view_layer.objects.active = curves[0]
-        bpy.ops.object.convert(target="MESH")
+        _require_finished(bpy.ops.object.convert(target="MESH"), "转换网格")
 
     meshes = [o for o in s.objects if o.type == "MESH" and not o.hide_render]
     if not meshes:
@@ -1726,7 +1795,7 @@ def export_exhibit_html(
                 o.data = o.data.copy()
             o.select_set(True)
         bpy.context.view_layer.objects.active = modified[0]
-        bpy.ops.object.convert(target="MESH")
+        _require_finished(bpy.ops.object.convert(target="MESH"), "转换网格")
         meshes = [o for o in s.objects if o.type == "MESH" and not o.hide_render]
 
     # 3. Materials & baking strategy
@@ -1929,7 +1998,7 @@ def export_exhibit_html(
             export_draco_normal_quantization=10,
             export_draco_texcoord_quantization=12,
         )
-    bpy.ops.export_scene.gltf(**export_kwargs)
+    _require_finished(bpy.ops.export_scene.gltf(**export_kwargs), "GLB 导出")
     print(f"  GLB q=95: {glb_path.stat().st_size/2**20:.2f} MiB", flush=True)
 
     # 6. Bake real Cycles Shadow Catcher using original lights
@@ -1951,6 +2020,10 @@ def export_exhibit_html(
             ld.shadow_soft_size *= scale
         lo.matrix_world = Matrix.Translation(mat_xform @ lmw.to_translation()) @ lmw.to_3x3().normalized().to_4x4()
 
+    # Match the orthographic camera's horizontal fit to the actual pixel aspect.
+    pixels_x = 1024 if mode == "weapon" else 768
+    pixels_y = math.ceil(pixels_x * (shadow_h / shadow_w))
+    shadow_h = shadow_w * pixels_y / pixels_x
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0.0, 0.0, shadow_z))
     floor = bpy.context.active_object
     floor.scale = (shadow_w, shadow_h, 1.0)
@@ -1967,15 +2040,12 @@ def export_exhibit_html(
     cam_o.location = (0.0, 0.0, 8.0)
     s.camera = cam_o
     s.render.film_transparent = True
-    s.render.resolution_x = 1024 if mode == "weapon" else 768
-    if mode == "weapon":
-        s.render.resolution_y = max(256, min(1024, int(round(1024 * shadow_h / shadow_w / 16.0)) * 16))
-    else:
-        s.render.resolution_y = 768
+    s.render.resolution_x, s.render.resolution_y = pixels_x, pixels_y
+    s.render.pixel_aspect_x = s.render.pixel_aspect_y = 1.0
     s.render.image_settings.file_format = "PNG"
     s.render.image_settings.color_mode = "RGBA"
     s.render.filepath = str(shadow_path)
-    bpy.ops.render.render(write_still=True)
+    _require_finished(bpy.ops.render.render(write_still=True), "渲染")
 
     # 7. Quick Cycles hero verification shot of the exported GLB (Blender Z-up mapped from Three.js Y-up)
     hp = home_pos or default_home_pos
@@ -2005,11 +2075,11 @@ def export_exhibit_html(
         use_draco=use_draco,
         max_html_mb=max_html_mb,
     )
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+    _require_finished(bpy.ops.wm.read_factory_settings(use_empty=True), "复核场景初始化")
     s = bpy.context.scene
     s.cycles.device = _init_cycles()
     _setup_cycles(s, samples=32, denoise=True, raw=False)
-    bpy.ops.import_scene.gltf(filepath=str(glb_path))
+    _require_finished(bpy.ops.import_scene.gltf(filepath=str(glb_path)), "GLB 复开")
     s.view_settings.view_transform, s.view_settings.look = view, look
     s.view_settings.exposure, s.view_settings.gamma = ev, gamma
     w = bpy.data.worlds.new("VerWorld")
@@ -2050,10 +2120,9 @@ def export_exhibit_html(
     s.render.resolution_x = 1280
     s.render.resolution_y = 720
     s.render.filepath = str(verify_png)
-    bpy.ops.render.render(write_still=True)
+    _require_finished(bpy.ops.render.render(write_still=True), "渲染")
 
-    glb_path = glb_path.replace(glb_dir / glb_path.name)
-    html_path = html_path.replace(out_dir / html_path.name)
+    glb_path, html_path = _publish_pair(glb_path, html_path, out_dir)
     mb = html_path.stat().st_size / 1024 / 1024
     print(f"  SAVED: {html_path} ({mb:.2f} MB) | GLB: {glb_path.name} ({glb_path.stat().st_size/1024/1024:.2f} MB) | VERIFY: {verify_png}", flush=True)
     print(f"  EXPORT TIME: {time.monotonic() - started:.2f}s", flush=True)

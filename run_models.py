@@ -15,19 +15,21 @@ import os
 import subprocess
 import sys
 import time
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from shared.blender.launcher import discover_blender, launch, select_blender
-from run_demos import read_variants
+from run_demos import nonempty_filter, read_variants
 
 
 def find_scripts() -> list[Path]:
     return sorted(ROOT.glob("models/**/build.py"))
 
 
+@cache
 def build_targets(script: Path) -> list[tuple[Path, list[str]]]:
     """Expected .blend paths and the flags needed to build each one."""
     rel = script.parent.relative_to(ROOT / "models")
@@ -90,12 +92,12 @@ def run_exhibit(script: Path, blender: Path, preview: bool, missing_only: bool =
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("--preview", action="store_true", help="render preview PNGs in addition to saving .blend files")
     parser.add_argument("--list", action="store_true", help="list discovered build.py scripts and exit")
     parser.add_argument("--missing", action="store_true", help="only run exhibits without generated .blend files")
-    parser.add_argument("--hall", nargs="+", help="filter by hall name (e.g. 兵器馆 建筑馆 彩塑馆 礼器馆)")
-    parser.add_argument("--only", nargs="+", help="filter by exhibit name keyword(s)")
+    parser.add_argument("--hall", nargs="+", type=nonempty_filter, help="filter by hall name (e.g. 兵器馆 建筑馆 彩塑馆 礼器馆)")
+    parser.add_argument("--only", nargs="+", type=nonempty_filter, help="filter by exhibit name keyword(s)")
     args = parser.parse_args()
 
     all_scripts = find_scripts()

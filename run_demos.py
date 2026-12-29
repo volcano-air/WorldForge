@@ -9,8 +9,8 @@ Usage:
   python run_demos.py --missing              # only build versions missing HTML or GLB output
   python run_demos.py --hall 兵器馆          # build one or more halls
   python run_demos.py --only 秦王剑 鸣鸿刀    # build matching exhibits by keyword
-  python run_demos.py --restored             # export restored variant only (where available)
-  python run_demos.py --existing             # export existing variant only (where available)
+  python run_demos.py --restored             # open menu with restored/neutral filter
+  python run_demos.py --existing             # open menu with existing/neutral filter
   python run_demos.py --all                  # explicitly rebuild every demo HTML
 """
 from __future__ import annotations
@@ -19,6 +19,7 @@ import argparse
 import ast
 import sys
 import time
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -33,6 +34,13 @@ def find_scripts() -> list[Path]:
     return sorted(ROOT.glob("demos/**/build.py"))
 
 
+def nonempty_filter(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("筛选条件不能为空，否则会匹配全部作品。")
+    return value
+
+
+@cache
 def read_variants(script: Path) -> list[dict]:
     """Read VARIANTS literal safely via AST without importing bpy or executing the script."""
     tree = ast.parse(script.read_text(encoding="utf-8-sig"), filename=str(script))
@@ -43,6 +51,14 @@ def read_variants(script: Path) -> list[dict]:
             val = ast.literal_eval(node.value)
             if not isinstance(val, list) or not val:
                 raise ValueError(f"{script}: VARIANTS 应为非空列表。")
+            stems = set()
+            for item in val:
+                stem = item.get("stem") if isinstance(item, dict) else None
+                if not isinstance(stem, str) or not stem.strip() or stem in stems:
+                    raise ValueError(f"{script}: VARIANTS 中 stem 缺失、为空或重复。")
+                if not isinstance(item.get("subtitle", ""), str):
+                    raise ValueError(f"{script}: subtitle 应为字符串。")
+                stems.add(stem)
             return val
     return [{"stem": script.parent.name, "subtitle": ""}]
 
@@ -109,7 +125,7 @@ def run_demo(demo_dir: Path, title: str, mode: str, variants: list[dict], **opts
     from shared.blender.demo_export import export_exhibit_html
 
     for v in selected:
-        export_exhibit_html(demo_dir, stem=v["stem"], title=title, subtitle=v["subtitle"], mode=mode, **opts)
+        export_exhibit_html(demo_dir, stem=v["stem"], title=title, subtitle=v.get("subtitle", ""), mode=mode, **opts)
 
 
 def filter_scripts(
@@ -127,9 +143,11 @@ def filter_scripts(
             continue
         if keywords and not any(k.lower() in str(rel).lower() for k in keywords):
             continue
-        if missing_only or variant_filter:
+        if variant_filter and not selected_variants(read_variants(sc), variant_filter):
+            continue
+        if missing_only:
             done, total, _ = variant_status(sc, variant_filter)
-            if not total or (missing_only and done == total):
+            if done == total:
                 continue
         result.append(sc)
     return result
@@ -172,8 +190,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("--list", action="store_true", help="list exhibits and current HTML status")
     add_variant_options(parser)
-    parser.add_argument("--hall", nargs="+", help="filter by hall name (e.g. 兵器馆 建筑馆 彩塑馆 礼器馆)")
-    parser.add_argument("--only", nargs="+", help="filter by exhibit name keyword(s)")
+    parser.add_argument("--hall", nargs="+", type=nonempty_filter, help="filter by hall name (e.g. 兵器馆 建筑馆 彩塑馆 礼器馆)")
+    parser.add_argument("--only", nargs="+", type=nonempty_filter, help="filter by exhibit name keyword(s)")
     parser.add_argument("--all", action="store_true", help="explicitly rebuild all exhibits")
     args = parser.parse_args()
 

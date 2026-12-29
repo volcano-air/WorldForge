@@ -18,7 +18,8 @@ from run_demos import run_demo
 TITLE = '登封观星台'
 MODE = 'architecture'
 VARIANTS = [{'stem': '登封观星台', 'subtitle': ''}]
-EXTRA_OPTS = {'target_verts': 480000, 'bake_strategy': 'per_mat_tiles', 'tile_res': 512, 'tile_uv_scale': 0.35, 'tile_sample_span': 2.0, 'max_dim_cutoff': 120.0, 'use_draco': True, 'max_html_mb': 15.0}
+# 两种砖石材质都依赖网格的“原色”面属性，必须在原物体上采样。
+EXTRA_OPTS = {'target_verts': 480000, 'bake_strategy': 'atlas', 'atlas_res': 3072, 'max_dim_cutoff': 120.0, 'use_draco': True, 'max_html_mb': 15.0}
 
 
 def main():
