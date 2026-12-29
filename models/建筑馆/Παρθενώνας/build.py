@@ -47,8 +47,22 @@ SITE = group("07 · Βράχος | 岩地")
 CAM = group("08 · Φως | 摄影")
 
 
-def finish(name, rgb, rough=0.66, variation=0.09, metal=0, scale=1.7):
-    """World-scale colour, broken calcite veins and fine granular relief."""
+def finish(
+    name,
+    rgb,
+    rough=0.66,
+    variation=0.09,
+    metal=0,
+    scale=1.7,
+    *,
+    ao_dist=0.55,
+    ao_str=0.38,
+    vein=0.28,
+    subsurface=0.0,
+    coat=0.0,
+    bump_str=None,
+):
+    """World-scale crystalline marble/mineral patina, directional veins, micro-grain and AO."""
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     m.diffuse_color = (*rgb, 1)
@@ -57,73 +71,218 @@ def finish(name, rgb, rough=0.66, variation=0.09, metal=0, scale=1.7):
     bs = nodes.get("Principled BSDF")
     bs.inputs["Metallic"].default_value = metal
     bs.inputs["Roughness"].default_value = rough
+    if subsurface > 0 and "Subsurface Weight" in bs.inputs:
+        bs.inputs["Subsurface Weight"].default_value = subsurface
+        if "Subsurface Scale" in bs.inputs:
+            bs.inputs["Subsurface Scale"].default_value = 0.045
+    if coat > 0 and "Coat Weight" in bs.inputs:
+        bs.inputs["Coat Weight"].default_value = coat
+        if "Coat Roughness" in bs.inputs:
+            bs.inputs["Coat Roughness"].default_value = 0.14
 
     def node(kind, x, y):
         a = nodes.new("ShaderNode" + kind)
         a.location = (x, y)
         return a
 
-    obj = node("TexCoord", -1120, 100)
+    obj = node("TexCoord", -1360, 100)
+    mapping = node("Mapping", -1160, 320)
+    # Gently stretch coordinates horizontally to echo Pentelic iron-oxide bedding planes.
+    mapping.inputs["Scale"].default_value = (0.62, 0.72, 1.55)
+    link(obj.outputs["Object"], mapping.inputs["Vector"])
 
-    def noise(s, y, d):
-        t = node("TexNoise", -890, y)
+    def noise(s, y, d, vec=None, detail=6, rgh=0.60):
+        t = node("TexNoise", -930, y)
         t.inputs["Scale"].default_value = s
-        t.inputs["Detail"].default_value = 5
-        t.inputs["Roughness"].default_value = 0.63
+        t.inputs["Detail"].default_value = detail
+        t.inputs["Roughness"].default_value = rgh
         t.inputs["Distortion"].default_value = d
-        link(obj.outputs["Object"], t.inputs["Vector"])
+        link(vec or obj.outputs["Object"], t.inputs["Vector"])
         return t.outputs["Fac"]
 
-    broad = noise(scale, 450, 0.27)
-    fine = noise(51, 30, 0.08)
-    patina = node("MixRGB", -620, 360)
-    patina.inputs[0].default_value = 0.27
-    link(broad, patina.inputs[1])
-    link(fine, patina.inputs[2])
-    color = node("ValToRGB", -365, 410)
+    broad = noise(scale, 460, 0.34, mapping.outputs["Vector"], detail=6, rgh=0.58)
+    strata = noise(scale * 2.1, 230, 1.15, mapping.outputs["Vector"], detail=5, rgh=0.55)
+    fine = noise(46, -20, 0.10, obj.outputs["Object"], detail=6, rgh=0.65)
+
+    patina = node("Mix", -680, 420)
+    patina.data_type = "FLOAT"
+    patina.inputs[0].default_value = vein
+    link(broad, patina.inputs[2])
+    link(strata, patina.inputs[3])
+
+    grain_mix = node("Mix", -510, 380)
+    grain_mix.data_type = "FLOAT"
+    grain_mix.inputs[0].default_value = 0.24
+    link(patina.outputs[0], grain_mix.inputs[2])
+    link(fine, grain_mix.inputs[3])
+
+    color = node("ValToRGB", -330, 430)
     cr = color.color_ramp
-    for a, t in zip(cr.elements, (0.29, 0.71)):
+    for a, t in zip(cr.elements, (0.27, 0.73)):
         a.position = t
-    for t, k in ((0.29, -1.65), (0.427, -0.44), (0.452, -0.81), (0.49, 0.07), (0.565, 0.24), (0.71, 1.14)):
+    for t, k in ((0.27, -1.45), (0.42, -0.42), (0.47, -0.68), (0.52, 0.08), (0.60, 0.28), (0.73, 1.08)):
         a = next((v for v in cr.elements if abs(v.position - t) < 0.001), None)
         if a is None:
             a = cr.elements.new(t)
-        a.color = (*(max(0.001, v * (1 + variation * k * w)) for v, w in zip(rgb, (0.84, 1, 1.16))), 1)
-    link(patina.outputs[0], color.inputs[0])
-    link(color.outputs[0], bs.inputs["Base Color"])
-    bump = node("Bump", -330, -120)
-    bump.inputs["Strength"].default_value = 0.12 + variation * 0.6
-    bump.inputs["Distance"].default_value = 0.002 + variation * 0.024
+        a.color = (*(max(0.002, min(1.0, v * (1 + variation * k * w))) for v, w in zip(rgb, (0.88, 1.0, 1.14))), 1)
+    link(grain_mix.outputs[0], color.inputs[0])
+
+    if ao_str > 0:
+        ao = node("AmbientOcclusion", -330, 160)
+        ao.samples = 8
+        ao.inputs["Distance"].default_value = ao_dist
+        ao_ramp = node("MapRange", -140, 160)
+        ao_ramp.inputs["From Min"].default_value = 0.12
+        ao_ramp.inputs["From Max"].default_value = 1.0
+        ao_ramp.inputs["To Min"].default_value = max(0.28, 1.0 - ao_str)
+        ao_ramp.inputs["To Max"].default_value = 1.0
+        link(ao.outputs["AO"], ao_ramp.inputs["Value"])
+        mul = node("Mix", 40, 340)
+        mul.data_type = "RGBA"
+        mul.blend_type = "MULTIPLY"
+        mul.inputs[0].default_value = 1.0
+        link(color.outputs[0], mul.inputs[6])
+        link(ao_ramp.outputs["Result"], mul.inputs[7])
+        link(mul.outputs[2], bs.inputs["Base Color"])
+    else:
+        link(color.outputs[0], bs.inputs["Base Color"])
+
+    rmap = node("MapRange", -140, -20)
+    rmap.inputs["From Min"].default_value = 0.25
+    rmap.inputs["From Max"].default_value = 0.75
+    rmap.inputs["To Min"].default_value = max(0.02, rough - 0.075)
+    rmap.inputs["To Max"].default_value = min(0.98, rough + 0.085)
+    link(fine, rmap.inputs["Value"])
+    link(rmap.outputs["Result"], bs.inputs["Roughness"])
+
+    bump = node("Bump", -140, -230)
+    bump.inputs["Strength"].default_value = (0.08 + variation * 0.45) if bump_str is None else bump_str
+    bump.inputs["Distance"].default_value = 0.002 + variation * 0.016
     link(fine, bump.inputs["Height"])
     link(bump.outputs[0], bs.inputs["Normal"])
     return m
 
 
 stones = [
-    finish("Πεντέλη · %02d" % i, c, 0.72 if RUIN else 0.46, 0.29 if RUIN else 0.083)
+    finish(
+        "Πεντέλη · %02d" % i,
+        c,
+        0.72 if RUIN else 0.50,
+        0.18 if RUIN else 0.085,
+        scale=1.35 if RUIN else 1.55,
+        ao_dist=0.72 if RUIN else 0.55,
+        ao_str=0.46 if RUIN else 0.48,
+        vein=0.36,
+    )
     for i, c in enumerate(
         [
-            (0.51, 0.368, 0.227),
-            (0.61, 0.492, 0.343),
-            (0.52, 0.429, 0.319),
-            (0.60, 0.453, 0.308),
-            (0.442, 0.341, 0.252),
-            (0.55, 0.391, 0.251),
+            (0.565, 0.422, 0.270),
+            (0.655, 0.525, 0.365),
+            (0.585, 0.468, 0.335),
+            (0.635, 0.486, 0.322),
+            (0.510, 0.388, 0.278),
+            (0.605, 0.448, 0.296),
         ]
         if RUIN
-        else [(0.78, 0.728, 0.61), (0.807, 0.757, 0.668), (0.76, 0.717, 0.64), (0.775, 0.716, 0.635)]
+        else [(0.805, 0.76, 0.675), (0.835, 0.79, 0.71), (0.785, 0.742, 0.662), (0.815, 0.768, 0.688)]
     )
 ]
-WHITE = finish("补配新石", (0.82, 0.80, 0.738), 0.62, 0.12)
-IVORY = finish("雕石", (0.565, 0.398, 0.262) if RUIN else (0.82, 0.768, 0.651), 0.47, 0.24 if RUIN else 0.076)
-SHADE = finish("凹地", (0.348, 0.259, 0.18) if RUIN else (0.59, 0.476, 0.322), 0.63, 0.15)
-GOLD = finish("金箔", (0.922, 0.544, 0.124), 0.32, 0.075, 0.82)
-BLUE = finish("深蓝", (0.032, 0.115, 0.24), 0.62, 0.18)
-RED = finish("赭红", (0.44, 0.065, 0.035), 0.61, 0.16)
-BRONZE = finish("铜", (0.271, 0.153, 0.072), 0.44, 0.14, 0.64)
-OAK = finish("木构", (0.219, 0.099, 0.042), 0.56, 0.22, scale=4)
-EARTH = finish("石灰岩", (0.48, 0.396, 0.302), 0.89, 0.38, scale=0.65)
-CRUST = finish("岩脉", (0.339, 0.307, 0.27), 0.91, 0.35, scale=0.94)
+WHITE = finish("补配新石", (0.835, 0.812, 0.755), 0.60, 0.085, ao_dist=0.55, ao_str=0.40, vein=0.22)
+IVORY = finish(
+    "雕石",
+    (0.59, 0.455, 0.325) if RUIN else (0.84, 0.795, 0.705),
+    0.58 if RUIN else 0.46,
+    0.16 if RUIN else 0.072,
+    ao_dist=0.42 if RUIN else 0.34,
+    ao_str=0.50 if RUIN else 0.54,
+    vein=0.28,
+    subsurface=0.0 if RUIN else 0.035,
+)
+CHRYS_IVORY = finish(
+    "象牙",
+    (0.875, 0.790, 0.648),
+    0.36,
+    0.055,
+    scale=3.2,
+    ao_dist=0.16,
+    ao_str=0.34,
+    vein=0.18,
+    subsurface=0.16,
+    bump_str=0.032,
+)
+SHADE = finish(
+    "凹地",
+    (0.365, 0.282, 0.205) if RUIN else (0.56, 0.465, 0.34),
+    0.66,
+    0.14,
+    ao_dist=0.45,
+    ao_str=0.52,
+)
+ELEUS = finish("厄琉息斯灰石", (0.145, 0.158, 0.180), 0.58, 0.10, scale=2.6, ao_dist=0.35, ao_str=0.48)
+TILE_PAN = finish("瓦片槽石", (0.715, 0.668, 0.582), 0.58, 0.09, scale=1.9, ao_dist=0.50, ao_str=0.58, vein=0.30)
+GOLD = finish(
+    "金箔",
+    (0.895, 0.618, 0.215),
+    0.27,
+    0.075,
+    metal=0.92,
+    scale=4.2,
+    ao_dist=0.32,
+    ao_str=0.46,
+    bump_str=0.045,
+)
+# Muted mineral pigments echoing weathered cuprorivaite Egyptian blue & hematite cinnabar ochre.
+BLUE = finish(
+    "深蓝",
+    (0.092, 0.185, 0.282),
+    0.78,
+    0.14,
+    scale=3.6,
+    ao_dist=0.44,
+    ao_str=0.56,
+    vein=0.16,
+    bump_str=0.095,
+)
+RED = finish(
+    "赭红",
+    (0.365, 0.098, 0.062),
+    0.76,
+    0.13,
+    scale=3.8,
+    ao_dist=0.44,
+    ao_str=0.56,
+    vein=0.16,
+    bump_str=0.095,
+)
+CREST_HAIR = finish("马鬃赭红", (0.295, 0.072, 0.048), 0.80, 0.15, scale=8.5, ao_dist=0.25, ao_str=0.50)
+BRONZE = finish(
+    "铜",
+    (0.265, 0.180, 0.102),
+    0.36,
+    0.12,
+    metal=0.82,
+    scale=3.8,
+    ao_dist=0.35,
+    ao_str=0.52,
+    bump_str=0.06,
+)
+SERPENT = finish(
+    "古铜蛇",
+    (0.185, 0.205, 0.125),
+    0.33,
+    0.14,
+    metal=0.78,
+    scale=6.2,
+    ao_dist=0.32,
+    ao_str=0.54,
+    bump_str=0.09,
+)
+OBSIDIAN = finish("曜石瞳", (0.025, 0.022, 0.020), 0.06, 0.03, metal=0.10, ao_str=0.0, coat=0.85, bump_str=0.01)
+OLIVE_WOOD = finish("橄榄木铜", (0.245, 0.195, 0.132), 0.66, 0.18, metal=0.28, scale=5.5, ao_dist=0.30, ao_str=0.52)
+OLIVE_LEAF = finish("橄榄叶", (0.335, 0.362, 0.215), 0.56, 0.14, metal=0.34, scale=6.0, ao_dist=0.24, ao_str=0.45)
+OAK = finish("木构", (0.225, 0.112, 0.052), 0.58, 0.20, scale=4.2, ao_dist=0.50, ao_str=0.45)
+EARTH = finish("石灰岩", (0.435, 0.392, 0.332), 0.90, 0.28, scale=0.45, ao_dist=1.15, ao_str=0.46, vein=0.45, bump_str=0.28)
+CRUST = finish("岩脉", (0.315, 0.288, 0.256), 0.93, 0.26, scale=0.78, ao_dist=1.05, ao_str=0.52, vein=0.42, bump_str=0.32)
 
 
 def stone():
@@ -358,43 +517,41 @@ def pavement():
             g.box(stone(), (0, 0, -0.515 * j - 0.195), (2 * a - 2.64, 2 * b - 2 * d, 0.6))
     g.emit(BASE, "Κρηπίδωμα · 69.50 × 30.88")
     g = G()
-    # Shallow relief kept below the lowest tread. Peripheral terrain is illustrative.
-    g.box(EARTH, (0, 0, -2.24), (520, 520, 1.07))
-    for i in range(160):
-        x, y = rng.uniform(-58, 58), rng.uniform(-38, 38)
-        if abs(x) < 35 and abs(y) < 16:
+    # Stratified Acropolis karst limestone terrace beneath the euthynteria (no flat patio rectangles!).
+    g.box(EARTH, (0, 0, -2.26), (520, 520, 1.09))
+    for i in range(210):
+        x, y = rng.uniform(-70, 70), rng.uniform(-48, 48)
+        if abs(x) < 35.8 and abs(y) < 16.8:
             continue
-        a = rng.uniform(0.63, 5.6)
-        b = rng.uniform(0.5, 2.37)
-        h = rng.uniform(0.04, 0.54) if abs(x) > 41 or abs(y) > 22 else rng.uniform(0.019, 0.122)
+        a = rng.uniform(1.4, 8.2)
+        b = rng.uniform(0.95, 4.2)
+        h = rng.uniform(0.06, 0.44) if abs(x) > 42 or abs(y) > 23 else rng.uniform(0.025, 0.16)
+        rot = rng.uniform(-0.45, 0.45)
+        cr_, sr_ = cos(rot), sin(rot)
+        angles = [(k + rng.uniform(-0.26, 0.26)) * tau / 12 for k in range(12)]
         rings = []
-        angles = [(k + rng.uniform(-0.24, 0.24)) * tau / 14 for k in range(14)]
-        for z, r in ((-0.15, 1.12), (h * 0.63, 0.96), (h, 0.64)):
-            rings.append(
-                [
-                    (
-                        x + a * r * cos(t) * rng.uniform(0.83, 1.12),
-                        y + b * r * sin(t) * rng.uniform(0.77, 1.19),
-                        -1.69 + z * rng.uniform(0.71, 1.15),
-                    )
-                    for t in angles
-                ]
-            )
+        for z, r in ((-0.18, 1.18), (h * 0.48, 1.02), (h * 0.85, 0.88), (h, 0.68)):
+            row = []
+            for t in angles:
+                ux = a * r * cos(t) * rng.uniform(0.76, 1.22)
+                uy = b * r * sin(t) * rng.uniform(0.72, 1.24)
+                row.append((x + ux * cr_ - uy * sr_, y + ux * sr_ + uy * cr_, -1.70 + z * rng.uniform(0.80, 1.18)))
+            rings.append(row)
         g.loft(rng.choice([EARTH, EARTH, CRUST]), rings, smooth=False)
     if RUIN:
-        for i in range(270):
-            a = rng.uniform(-39, 39)
-            b = rng.choice([-1, 1]) * rng.uniform(17.1, 23)
+        for i in range(290):
+            a = rng.uniform(-41, 41)
+            b = rng.choice([-1, 1]) * rng.uniform(17.1, 24.5)
             if i % 4 == 0:
-                a, b = rng.choice([-1, 1]) * rng.uniform(36.8, 42), rng.uniform(-18, 18)
+                a, b = rng.choice([-1, 1]) * rng.uniform(36.9, 44), rng.uniform(-19, 19)
             if abs(b) < 4:
                 continue
-            s = rng.uniform(0.035, 0.39) ** 1.36
-            g.ell(
+            s = rng.uniform(0.04, 0.40) ** 1.32
+            g.box(
                 rng.choice([CRUST, EARTH, stone()]),
-                (a, b, -1.635),
-                (1.6 * s, s, s * rng.uniform(0.55, 1.62)),
-                7,
+                (a, b, -1.65 + s * 0.22),
+                (1.9 * s, 1.35 * s, s * rng.uniform(0.42, 0.88)),
+                b=0.22 * s,
             )
     g.emit(SITE, "Ακρόπολη · 石灰岩地表")
 
@@ -514,13 +671,39 @@ def columns():
     assert len(seen) == 46
 
 
+def _smooth_pts(pts, steps=2):
+    """Catmull-Rom smoothing on (x, y, z, r) control stations for fluid anatomy."""
+    if len(pts) < 3 or steps <= 1:
+        return list(pts)
+    ext = [pts[0]] + list(pts) + [pts[-1]]
+    out = []
+    for i in range(1, len(ext) - 2):
+        p0, p1, p2, p3 = ext[i - 1], ext[i], ext[i + 1], ext[i + 2]
+        for s in range(steps):
+            t = s / steps
+            t2, t3 = t * t, t * t * t
+            row = []
+            for k in range(len(p1)):
+                v = 0.5 * (
+                    2 * p1[k]
+                    + (-p0[k] + p2[k]) * t
+                    + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2
+                    + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3
+                )
+                row.append(v)
+            row[3] = max(0.002, row[3])
+            out.append(tuple(row))
+    out.append(pts[-1])
+    return out
+
+
 # Parthenon sculpture. Each carving has its own scale and line of action.
 # The reliefs paraphrase the documented themes of the four sides.
 class _Carving:
     def __init__(self, g, x, y, z, size, facing, relief=False):
         self.g, self.x, self.y, self.z = g, x, y, z
         self.size, self.facing, self.relief = size, facing, relief
-        self.n = 6 if relief else 10
+        self.n = 7 if relief else 12
 
     def point(self, pt):
         x, y, z = pt
@@ -531,243 +714,311 @@ class _Carving:
             IVORY if m is None else m, self.point(centre), tuple(r * self.size for r in radii), n=n or self.n
         )
 
-    def cord(self, path, m=None, n=None):
+    def cord(self, path, m=None, n=None, smooth=True):
+        pts = _smooth_pts(path, 2 if self.relief else 3) if (smooth and len(path) >= 3) else path
         self.g.tube(
             IVORY if m is None else m,
-            [self.point(q[:3]) for q in path],
-            [self.size * q[3] for q in path],
+            [self.point(q[:3]) for q in pts],
+            [self.size * q[3] for q in pts],
             n=n or self.n,
         )
 
-    def rings(self, sections, m=None, pleats=0):
+    def rings(self, sections, m=None, pleats=0, diag=0.0):
         rings = []
-        n = (18 if self.relief else 48) if pleats else self.n + 2
+        n = (22 if self.relief else 56) if pleats else max(10, self.n + 4)
         for k, (x, y, z, w, d) in enumerate(sections):
+            frac = k / max(1, len(sections) - 1)
             ring = []
             for j in range(n):
                 a = self.facing * j * tau / n
-                t = (
-                    1 + 0.092 * cos(pleats * a - 0.38 * k) + 0.038 * cos(2 * pleats * a - 0.61 * k)
-                    if pleats
-                    else 1
-                )
+                if pleats:
+                    # Wet-drapery: crisp catenary ridges & softer secondary flutes wrapping diagonally.
+                    ph = pleats * a - diag * frac
+                    wave = cos(ph)
+                    ridge = 0.088 * wave + 0.036 * cos(2 * ph + 0.5) - 0.022 * abs(wave)
+                    # Slightly soften folds over the forward projecting knee side (cos(a) > 0, sin(a) > 0).
+                    cling = 1.0 - 0.42 * max(0.0, cos(a - 0.6)) * max(0.0, sin(pi * frac)) if not self.relief else 1.0
+                    t = 1.0 + ridge * cling * (0.65 + 0.45 * (1.0 - frac))
+                else:
+                    t = 1.0
                 ring.append(self.point((x + w * cos(a) * t, y + d * sin(a) * t, z)))
             rings.append(ring)
         self.g.loft(IVORY if m is None else m, rings)
 
     def limb(self, root, joint, end, leg=False):
-        # Centres of the deltoid, biceps or thigh, joint, forearm or calf, wrist or ankle.
+        # Smooth anatomical station radii: shoulder/hip -> muscle belly -> joint -> forearm/calf -> wrist/ankle.
         widths = (
-            (0.063, 0.066, 0.04, 0.047, 0.027, 0.024) if leg else (0.042, 0.042, 0.027, 0.032, 0.018, 0.019)
+            (0.068, 0.072, 0.056, 0.044, 0.051, 0.032, 0.022)
+            if leg
+            else (0.044, 0.040, 0.031, 0.027, 0.030, 0.021, 0.017)
         )
         a, b, c = map(Vector, (root, joint, end))
-        points = [a, a.lerp(b, 0.38), b, b.lerp(c, 0.28), b.lerp(c, 0.82), c]
+        points = [
+            a,
+            a.lerp(b, 0.34),
+            a.lerp(b, 0.72),
+            b,
+            b.lerp(c, 0.30),
+            b.lerp(c, 0.70),
+            c,
+        ]
         self.cord([(*p, r) for p, r in zip(points, widths)])
         if leg:
-            self.oval((c.x + 0.027, c.y, c.z), (0.061, 0.032, 0.024))
+            self.oval((c.x + 0.030, c.y + 0.008, c.z), (0.062, 0.031, 0.023))
+            self.oval((b.x + 0.018, b.y + 0.015, b.z), (0.038, 0.030, 0.034))
         else:
-            self.oval(end, (0.025, 0.024, 0.033))
+            self.oval((end[0] + 0.008, end[1] + 0.004, end[2] + 0.008), (0.022, 0.020, 0.030))
 
     def head(self, x, y, z, style):
-        self.oval((x, y, z), (0.069, 0.071, 0.086))
-        self.oval((x - 0.012, y - 0.012, z + 0.027), (0.071, 0.073, 0.067), SHADE)
+        # Classical oval cranium with articulated jawline, straight Greek nose, brow & sculpted hair/helm.
+        self.oval((x, y, z), (0.065, 0.068, 0.084))
+        self.oval((x + 0.014, y + 0.012, z - 0.040), (0.048, 0.050, 0.046))
         self.cord(
             [
-                (x + 0.041, y + 0.052, z + 0.027, 0.012),
-                (x + 0.061, y + 0.057, z - 0.007, 0.014),
-                (x + 0.056, y + 0.056, z - 0.012, 0.006),
+                (x + 0.040, y + 0.050, z + 0.030, 0.011),
+                (x + 0.060, y + 0.057, z - 0.004, 0.012),
+                (x + 0.056, y + 0.055, z - 0.014, 0.006),
             ],
-            n=5,
+            n=6,
+            smooth=False,
         )
+        # Hair mass hugging crown & nape.
+        self.oval((x - 0.018, y - 0.014, z + 0.028), (0.070, 0.072, 0.065), SHADE)
         if style == "helm":
-            self.oval((x - 0.007, y - 0.002, z + 0.052), (0.082, 0.077, 0.053))
+            # Attic helmet bowl, raised visor rim & sweeping bronze-gold crest.
+            self.oval((x - 0.006, y - 0.002, z + 0.050), (0.080, 0.076, 0.054), GOLD)
             self.cord(
                 [
-                    (x - 0.104, y, z + 0.036, 0.009),
-                    (x - 0.065, y, z + 0.097, 0.021),
-                    (x - 0.021, y, z + 0.126, 0.023),
-                    (x + 0.034, y, z + 0.122, 0.016),
-                    (x + 0.059, y, z + 0.099, 0.005),
+                    (x - 0.118, y, z + 0.018, 0.011),
+                    (x - 0.095, y, z + 0.085, 0.022),
+                    (x - 0.032, y, z + 0.132, 0.026),
+                    (x + 0.034, y, z + 0.128, 0.020),
+                    (x + 0.068, y, z + 0.092, 0.008),
                 ],
                 GOLD,
             )
             self.cord(
                 [
-                    (x - 0.043, y + 0.054, z + 0.039, 0.013),
-                    (x + 0.027, y + 0.076, z + 0.043, 0.012),
-                    (x + 0.083, y + 0.023, z + 0.036, 0.012),
+                    (x - 0.038, y + 0.054, z + 0.040, 0.014),
+                    (x + 0.026, y + 0.074, z + 0.044, 0.013),
+                    (x + 0.078, y + 0.022, z + 0.034, 0.012),
                 ],
-                SHADE,
+                GOLD,
             )
         elif style == "beard":
-            self.cord(
-                [
-                    (x - 0.013, y + 0.056, z - 0.026, 0.021),
-                    (x + 0.033, y + 0.055, z - 0.065, 0.038),
-                    (x + 0.061, y + 0.032, z - 0.116, 0.009),
-                ],
-                SHADE,
-            )
-        elif style == "knot":
-            self.oval((x - 0.067, y - 0.033, z + 0.04), (0.037, 0.046, 0.041))
-        if not self.relief:
-            for j in range(9):
-                a = 0.91 + j * 0.45
+            # Multi-lock Classical beard framing chin & cheeks.
+            for off, ln, r in ((-0.024, 0.085, 0.020), (0.0, 0.105, 0.025), (0.022, 0.082, 0.019)):
+                self.cord(
+                    [
+                        (x + 0.030 + off * 0.4, y + 0.042 + abs(off) * 0.3, z - 0.028, r * 0.85),
+                        (x + 0.048 + off * 0.5, y + 0.045, z - 0.028 - ln * 0.55, r),
+                        (x + 0.052 + off * 0.4, y + 0.034, z - 0.028 - ln, 0.006),
+                    ],
+                    SHADE,
+                )
+            for j in range(4 if self.relief else 7):
+                a = 1.1 + j * 0.55
                 self.oval(
-                    (x + 0.063 * cos(a) - 0.011, y + 0.065 * sin(a), z + 0.036 - 0.009 * sin(a * 3)),
-                    (0.019, 0.017, 0.024),
+                    (x + 0.060 * cos(a) - 0.012, y + 0.060 * sin(a), z + 0.042),
+                    (0.022, 0.020, 0.024),
+                    SHADE,
+                    n=7,
+                )
+        elif style == "knot":
+            self.oval((x - 0.068, y - 0.022, z + 0.036), (0.038, 0.044, 0.040), SHADE)
+        if not self.relief:
+            for j in range(8):
+                a = 0.85 + j * 0.52
+                self.oval(
+                    (x + 0.059 * cos(a) - 0.010, y + 0.061 * sin(a), z + 0.038 - 0.008 * sin(a * 3)),
+                    (0.018, 0.016, 0.022),
+                    SHADE if style != "helm" else IVORY,
                     n=7,
                 )
             self.cord(
                 [
-                    (x + 0.004, y + 0.07, z + 0.02, 0.006),
-                    (x + 0.024, y + 0.068, z + 0.025, 0.009),
-                    (x + 0.044, y + 0.058, z + 0.022, 0.005),
-                ],
-                n=6,
-            )
-            self.cord(
-                [
-                    (x + 0.038, y + 0.057, z - 0.032, 0.003),
-                    (x + 0.051, y + 0.049, z - 0.034, 0.005),
-                    (x + 0.063, y + 0.04, z - 0.031, 0.002),
+                    (x + 0.006, y + 0.068, z + 0.024, 0.005),
+                    (x + 0.026, y + 0.066, z + 0.027, 0.007),
+                    (x + 0.048, y + 0.056, z + 0.023, 0.005),
                 ],
                 SHADE,
-                n=5,
+                n=6,
+                smooth=False,
             )
 
     def buckler(self, x, y, z, r):
-        self.oval((x, y, z), (r, 0.036, r), n=14)
-        self.oval((x, y + 0.033, z), (0.043, 0.021, 0.043), GOLD)
+        # Contoured round Greek shield with moulded bronze-gold rim & central boss.
+        self.oval((x, y, z), (r, 0.040, r), n=18)
+        self.oval((x, y + 0.038, z), (r * 0.25, 0.026, r * 0.25), GOLD, n=12)
         rim = [
-            (x + r * 0.94 * cos(i * pi / 12), y + 0.012, z + r * 0.94 * sin(i * pi / 12), 0.009)
+            (x + r * 0.94 * cos(i * tau / 24), y + 0.014, z + r * 0.94 * sin(i * tau / 24), 0.012)
             for i in range(25)
         ]
-        self.cord(rim, SHADE, n=5)
+        self.cord(rim, GOLD, n=6, smooth=False)
 
-    def figure(self, lean, gesture, style="helm", draped=False, seat=False, riding=False):
-        # Lean is measured at the collarbones. The head turns into the scene.
+    # Athletic torso & sculpted pelvis/hips (NO flat horizontal groin cutoff or floating banana tubes!).
+    def figure(self, lean, gesture, style="helm", draped=False, seat=False, riding=False, cloak=False):
         x = lean
-        y = -0.006
-        self.rings(
-            [
-                (0.0, y, 0.401, 0.076, 0.071),
-                (0.0, y, 0.455, 0.107, 0.075),
-                (x * 0.15, y, 0.521, 0.082, 0.062),
-                (x * 0.34, y, 0.588, 0.083, 0.067),
-                (x * 0.71, y, 0.673, 0.118, 0.081),
-                (x * 0.92, y, 0.718, 0.137, 0.078),
-                (x, y, 0.766, 0.12, 0.059),
-                (x, y, 0.796, 0.054, 0.044),
-                (x + 0.014, y, 0.838, 0.043, 0.039),
-            ]
-        )
-        self.oval((x + 0.105, y, 0.736), (0.054, 0.071, 0.052))
-        self.oval((x - 0.102, y, 0.733), (0.057, 0.069, 0.054))
+        y = -0.004
         if not draped:
-            for s in (-1, 1):
-                self.oval((x * 0.8 + s * 0.046, 0.046, 0.694), (0.056, 0.031, 0.039))
-        self.head(x + 0.025, y + 0.012, 0.89, style)
+            self.rings(
+                [
+                    (0.0, y, 0.348, 0.088, 0.072),
+                    (0.0, y, 0.405, 0.104, 0.078),
+                    (0.0, y, 0.460, 0.106, 0.076),
+                    (x * 0.16, y, 0.525, 0.084, 0.066),
+                    (x * 0.38, y, 0.595, 0.092, 0.072),
+                    (x * 0.72, y, 0.678, 0.124, 0.084),
+                    (x * 0.92, y, 0.724, 0.140, 0.078),
+                    (x, y, 0.768, 0.114, 0.058),
+                    (x, y, 0.798, 0.052, 0.044),
+                    (x + 0.014, y, 0.842, 0.041, 0.037),
+                ]
+            )
+            # Continuous soft pectoral shelf & seamless rounded pelvis/glutes.
+            self.oval((x * 0.76, 0.042, 0.688), (0.094, 0.044, 0.044))
+            self.oval((0.0, y - 0.004, 0.422), (0.124, 0.088, 0.098))
+        else:
+            self.rings(
+                [
+                    (0.0, y, 0.398, 0.072, 0.068),
+                    (0.0, y, 0.448, 0.104, 0.074),
+                    (x * 0.16, y, 0.518, 0.080, 0.064),
+                    (x * 0.36, y, 0.585, 0.086, 0.069),
+                    (x * 0.72, y, 0.672, 0.122, 0.082),
+                    (x * 0.92, y, 0.720, 0.138, 0.076),
+                    (x, y, 0.768, 0.114, 0.056),
+                    (x, y, 0.798, 0.052, 0.044),
+                    (x + 0.014, y, 0.842, 0.041, 0.037),
+                ]
+            )
+        self.oval((x + 0.108, y, 0.734), (0.052, 0.066, 0.050))
+        self.oval((x - 0.105, y, 0.732), (0.054, 0.064, 0.052))
+        self.head(x + 0.024, y + 0.014, 0.892, style)
         if riding == "centaur":
             pass
         elif riding:
             self.limb((0, 0.019, 0.45), (0.124, 0.059, 0.317), (0.017, 0.085, 0.152), True)
         elif seat:
-            self.oval((-0.018, -0.015, 0.202), (0.166, 0.108, 0.204), SHADE)
-            self.limb((0, -0.04, 0.458), (0.253, -0.062, 0.355), (0.302, -0.066, 0.025), True)
-            self.limb((0, 0.029, 0.449), (0.218, 0.055, 0.357), (0.143, 0.058, 0.025), True)
+            self.oval((-0.025, -0.022, 0.185), (0.175, 0.115, 0.185), SHADE)
+            self.limb((0, -0.038, 0.452), (0.248, -0.058, 0.348), (0.285, -0.060, 0.025), True)
+            self.limb((0, 0.032, 0.446), (0.220, 0.058, 0.352), (0.145, 0.060, 0.025), True)
         else:
-            stride = 0.216 if gesture in ("thrust", "strike", "wave") else 0.129
+            stride = 0.225 if gesture in ("thrust", "strike", "wave") else 0.140
+            if not draped:
+                # Overlapping upper-thigh roots seamlessly blend legs into the hip/pelvis mass.
+                self.oval((-0.062, -0.012, 0.415), (0.078, 0.076, 0.085))
+                self.oval((0.062, 0.012, 0.415), (0.078, 0.076, 0.085))
             self.limb(
-                (-0.051, -0.025, 0.461), (-stride * 0.61, -0.049, 0.249), (-stride, -0.055, 0.025), True
+                (-0.054, -0.022, 0.448), (-stride * 0.58, -0.044, 0.244), (-stride * 0.96, -0.048, 0.025), True
             )
             self.limb(
-                (0.049, 0.026, 0.458), (stride + 0.038, 0.05, 0.285), (stride * 0.93, 0.065, 0.025), True
+                (0.052, 0.028, 0.445), (stride * 0.94, 0.056, 0.278), (stride * 0.84, 0.064, 0.025), True
             )
         if draped:
             if seat:
                 robe = [
-                    (0.225, 0, 0.03, 0.177, 0.112),
-                    (0.205, 0.005, 0.129, 0.147, 0.099),
-                    (0.215, 0, 0.273, 0.13, 0.098),
-                    (0.135, 0.001, 0.374, 0.199, 0.109),
-                    (0.066, 0.004, 0.428, 0.185, 0.11),
+                    (0.215, 0, 0.028, 0.178, 0.115),
+                    (0.200, 0.005, 0.132, 0.152, 0.104),
+                    (0.210, 0.002, 0.276, 0.138, 0.102),
+                    (0.132, 0.002, 0.376, 0.194, 0.112),
+                    (0.064, 0.004, 0.432, 0.178, 0.110),
                 ]
             else:
                 robe = [
-                    (-0.037, 0, 0.03, 0.21, 0.113),
-                    (-0.01, 0, 0.177, 0.174, 0.103),
-                    (0.024, 0, 0.283, 0.185, 0.104),
-                    (0.021, 0, 0.417, 0.149, 0.102),
+                    (-0.040, 0, 0.026, 0.228, 0.118),
+                    (-0.022, 0.003, 0.142, 0.194, 0.108),
+                    (0.012, 0.006, 0.268, 0.186, 0.108),
+                    (0.026, 0.004, 0.365, 0.164, 0.106),
+                    (0.018, 0.002, 0.440, 0.140, 0.098),
                 ]
             robe.extend(
                 [
-                    (0, 0, 0.474, 0.119, 0.094),
-                    (x * 0.37, 0, 0.588, 0.093, 0.082),
-                    (x * 0.71, 0.005, 0.671, 0.124, 0.083),
-                    (x, 0.002, 0.748, 0.148, 0.087),
+                    (0, 0, 0.495, 0.112, 0.092),
+                    (x * 0.37, 0.002, 0.592, 0.096, 0.084),
+                    (x * 0.71, 0.005, 0.674, 0.126, 0.086),
+                    (x, 0.002, 0.748, 0.142, 0.084),
                 ]
             )
-            self.rings(robe, pleats=6 if self.relief else 12)
-            for j in range(3 if self.relief else 6):
-                h = 0.459 - 0.022 * j
-                self.cord(
-                    [
-                        (-0.11, 0.038, h, 0.012),
-                        (0.012, 0.099, h - 0.046, 0.012),
-                        (0.125, 0.101, h - 0.059, 0.013),
-                        (0.186, 0.058, h - 0.087, 0.004),
-                    ],
-                    n=5,
-                )
+            # Deeper, richer wet-drapery folds integrated cleanly into the robe mesh (NO sausage belts!).
+            self.rings(robe, pleats=10 if self.relief else 18, diag=2.3)
+            # Flat flush shoulder strap / girdle accent hugging the bodice.
             self.cord(
                 [
-                    (x - 0.099, 0, 0.771, 0.03),
-                    (x * 0.61, 0.067, 0.7, 0.031),
-                    (x * 0.4 + 0.042, 0.083, 0.646, 0.027),
-                    (0.101, 0.014, 0.507, 0.015),
+                    (x - 0.098, 0.012, 0.766, 0.019),
+                    (x * 0.58, 0.068, 0.692, 0.020),
+                    (x * 0.36 + 0.042, 0.082, 0.625, 0.017),
+                    (0.098, 0.036, 0.515, 0.013),
+                ],
+                GOLD if style == "helm" else SHADE,
+            )
+            self.cord(
+                [
+                    (-0.096, 0.024, 0.525, 0.015),
+                    (0.0, 0.080, 0.512, 0.016),
+                    (0.096, 0.024, 0.525, 0.015),
+                ],
+                GOLD if style == "helm" else SHADE,
+            )
+        elif cloak and not self.relief:
+            # Narrowly draped, vertically fluted chlamys mantle falling softly down the god's back (no wide board!).
+            chlamys_rows = []
+            for k_r, (tz, ox, wd) in enumerate((
+                (0.75, x - 0.04, 0.11),
+                (0.62, x - 0.07, 0.125),
+                (0.46, x - 0.085, 0.135),
+                (0.30, x - 0.075, 0.120),
+                (0.14, x - 0.055, 0.090),
+            )):
+                n_cl = 12
+                front = [
+                    self.point((ox + wd * (2.0 * j / (n_cl - 1) - 1.0), -0.052 - 0.012 * cos(j * pi * 1.5 + k_r * 0.3), tz))
+                    for j in range(n_cl)
+                ]
+                back = [
+                    self.point((ox + wd * (2.0 * j / (n_cl - 1) - 1.0), -0.074 - 0.012 * cos(j * pi * 1.5 + k_r * 0.3), tz))
+                    for j in range(n_cl - 1, -1, -1)
+                ]
+                chlamys_rows.append(front + back)
+            self.g.loft(IVORY, chlamys_rows, smooth=True)
+            self.cord(
+                [
+                    (x - 0.095, 0.032, 0.742, 0.018),
+                    (x + 0.015, 0.058, 0.692, 0.016),
+                    (x + 0.112, 0.008, 0.735, 0.018),
                 ]
             )
-        elif riding != "centaur":
-            self.rings(
-                [
-                    (0, 0, 0.433, 0.109, 0.083),
-                    (0, 0, 0.464, 0.118, 0.088),
-                    (x * 0.11, 0, 0.504, 0.092, 0.071),
-                ],
-                SHADE,
-                pleats=5,
-            )
         if gesture == "strike":
-            near = ((x - 0.237, 0.035, 0.829), (x - 0.108, 0.051, 0.963))
-            far = ((x + 0.187, -0.037, 0.585), (x + 0.301, 0.033, 0.533))
+            near = ((x - 0.232, 0.038, 0.825), (x - 0.105, 0.052, 0.962))
+            far = ((x + 0.185, -0.035, 0.588), (x + 0.302, 0.032, 0.535))
         elif gesture == "thrust":
-            near = ((x - 0.222, 0.043, 0.603), (x - 0.178, 0.085, 0.784))
-            far = ((x + 0.228, -0.013, 0.744), (x + 0.351, 0.025, 0.718))
+            near = ((x - 0.218, 0.043, 0.605), (x - 0.175, 0.082, 0.785))
+            far = ((x + 0.224, -0.013, 0.742), (x + 0.348, 0.026, 0.715))
         elif gesture == "wave":
-            near = ((x - 0.216, 0.041, 0.698), (x - 0.332, 0.052, 0.851))
-            far = ((x + 0.19, -0.009, 0.883), (x + 0.191, 0.038, 1.014))
+            near = ((x - 0.212, 0.042, 0.692), (x - 0.320, 0.056, 0.835))
+            far = ((x + 0.195, -0.008, 0.865), (x + 0.215, 0.038, 0.992))
         elif gesture == "ward":
-            near = ((x - 0.163, 0.044, 0.517), (x + 0.035, 0.101, 0.451))
-            far = ((x + 0.12, -0.031, 0.844), (x + 0.234, 0.025, 0.91))
+            near = ((x - 0.175, 0.042, 0.528), (-0.012, 0.098, 0.482))
+            far = ((x + 0.145, -0.022, 0.828), (x + 0.258, 0.028, 0.895))
         else:
-            near = ((x - 0.183, 0.047, 0.532), (0.013, 0.113, 0.431))
-            far = ((x + 0.195, -0.006, 0.601), (x + 0.297, 0.046, 0.631))
+            near = ((x - 0.180, 0.048, 0.535), (0.012, 0.108, 0.438))
+            far = ((x + 0.192, -0.005, 0.604), (x + 0.295, 0.046, 0.635))
         self.limb((x - 0.112, 0.017, 0.726), *near)
         self.limb((x + 0.113, -0.01, 0.726), *far)
         if gesture == "strike":
             a, b, c = near[1]
             self.cord(
                 [
-                    (a + 0.032, b, c - 0.042, 0.012),
-                    (a - 0.031, b, c + 0.042, 0.016),
+                    (a + 0.032, b, c - 0.042, 0.011),
+                    (a - 0.031, b, c + 0.042, 0.015),
                     (a - 0.155, b, c + 0.119, 0.009),
                     (a - 0.178, b, c + 0.14, 0.002),
                 ],
-                SHADE,
+                GOLD,
+                smooth=False,
             )
         if gesture == "ward":
-            self.buckler(x + 0.185, 0.094, 0.691, 0.159)
+            self.buckler(x + 0.185, 0.096, 0.688, 0.162)
         if gesture == "thrust":
             a, b, c = far[1]
             self.cord(
@@ -776,54 +1027,57 @@ class _Carving:
                     (a + 0.088, b, c - 0.018, 0.008),
                     (a + 0.156, b, c - 0.031, 0.002),
                 ],
-                SHADE,
+                GOLD,
                 n=6,
+                smooth=False,
             )
 
     def horse(self, centaur=False, stride=0):
-        # A rising wither, sloping croup and distinct cannon bones.
+        # Refined equine torso with rising withers, rib barrel & sloping muscular croup.
         self.cord(
             [
-                (-0.304, 0, 0.447, 0.072),
-                (-0.234, 0, 0.446, 0.146),
-                (-0.131, 0, 0.438, 0.142),
-                (0.008, 0, 0.412, 0.137),
-                (0.119, 0, 0.427, 0.151),
-                (0.184, 0, 0.454, 0.116),
+                (-0.320, 0, 0.440, 0.068),
+                (-0.242, 0, 0.452, 0.142),
+                (-0.130, 0, 0.436, 0.136),
+                (0.012, 0, 0.415, 0.132),
+                (0.125, 0, 0.438, 0.148),
+                (0.195, 0, 0.460, 0.110),
             ]
         )
-        self.oval((-0.241, 0.028, 0.407), (0.113, 0.101, 0.13))
-        self.oval((0.147, 0.024, 0.419), (0.111, 0.103, 0.124))
+        self.oval((-0.245, 0.028, 0.412), (0.115, 0.100, 0.132))
+        self.oval((0.148, 0.026, 0.426), (0.114, 0.102, 0.128))
         for s in (-1, 1):
-            y = 0.067 * s
-            u = stride * 0.038
+            y = 0.064 * s
+            u = stride * 0.042
+            # Hind leg: stifle -> gaskin -> hock -> cannon -> fetlock -> hoof.
             self.cord(
                 [
-                    (-0.259, y, 0.443, 0.078),
-                    (-0.184, y, 0.303, 0.061),
-                    (-0.267 + s * 0.06, y, 0.175, 0.028),
-                    (-0.29 + s * 0.082 + u, y, 0.062, 0.016),
-                    (-0.265 + s * 0.082 + u, y, 0.026, 0.025),
+                    (-0.258, y, 0.442, 0.080),
+                    (-0.180, y, 0.305, 0.060),
+                    (-0.272 + s * 0.058, y, 0.175, 0.028),
+                    (-0.292 + s * 0.082 + u, y, 0.068, 0.017),
+                    (-0.264 + s * 0.082 + u, y, 0.028, 0.024),
                 ]
             )
             lifted = s == 1
-            z = 0.145 + u if lifted else 0.028
+            z = 0.152 + u if lifted else 0.028
             self.cord(
                 [
-                    (0.155, y, 0.445, 0.066),
-                    (0.155, y, 0.329, 0.047),
-                    ((0.295 if lifted else 0.135), y, (0.316 if lifted else 0.198), 0.028),
-                    ((0.263 if lifted else 0.175), y, z + 0.04, 0.016),
-                    ((0.291 if lifted else 0.2), y, z, 0.025),
+                    (0.154, y, 0.448, 0.066),
+                    (0.162, y, 0.332, 0.044),
+                    ((0.305 if lifted else 0.140), y, (0.312 if lifted else 0.196), 0.027),
+                    ((0.272 if lifted else 0.176), y, z + 0.044, 0.016),
+                    ((0.298 if lifted else 0.200), y, z, 0.024),
                 ]
             )
+        # Flowing tapered equine tail.
         self.cord(
             [
-                (-0.324, -0.02, 0.512, 0.034),
-                (-0.391, 0, 0.438, 0.037),
-                (-0.434, 0.026, 0.327, 0.028),
-                (-0.401, 0.052, 0.186, 0.013),
-                (-0.424, 0.052, 0.14, 0.005),
+                (-0.326, -0.016, 0.512, 0.032),
+                (-0.405, 0.004, 0.442, 0.038),
+                (-0.448, 0.028, 0.318, 0.029),
+                (-0.418, 0.054, 0.178, 0.015),
+                (-0.442, 0.058, 0.125, 0.006),
             ],
             SHADE,
         )
@@ -831,71 +1085,95 @@ class _Carving:
             self.neck()
 
     def neck(self):
+        # Powerful arched Parthenon horse neck, muscular jowl, flared muzzle & wind-blown mane.
         self.cord(
             [
-                (0.084, -0.007, 0.415, 0.095),
-                (0.135, 0, 0.536, 0.11),
-                (0.142, 0, 0.653, 0.091),
-                (0.205, 0.005, 0.753, 0.077),
-                (0.266, 0.015, 0.767, 0.061),
+                (0.085, -0.006, 0.422, 0.098),
+                (0.132, 0.0, 0.548, 0.114),
+                (0.146, 0.002, 0.672, 0.090),
+                (0.208, 0.008, 0.768, 0.076),
+                (0.270, 0.016, 0.780, 0.060),
             ]
         )
-        self.oval((0.266, 0.017, 0.717), (0.074, 0.065, 0.082))
+        # Rounded jaw/jowl & tapered facial profile.
+        self.oval((0.268, 0.017, 0.728), (0.076, 0.066, 0.082))
         self.cord(
             [
-                (0.24, 0.008, 0.77, 0.055),
-                (0.30, 0.017, 0.732, 0.063),
-                (0.352, 0.024, 0.669, 0.043),
-                (0.386, 0.027, 0.634, 0.047),
-                (0.389, 0.027, 0.609, 0.032),
+                (0.246, 0.008, 0.782, 0.055),
+                (0.308, 0.018, 0.742, 0.060),
+                (0.362, 0.024, 0.676, 0.042),
+                (0.402, 0.028, 0.638, 0.040),
+                (0.408, 0.028, 0.614, 0.029),
             ]
         )
-        self.oval((0.389, 0.065, 0.634), (0.016, 0.006, 0.01), SHADE, n=7)
-        self.oval((0.303, 0.071, 0.742), (0.014, 0.011, 0.012), SHADE, n=7)
-        self.cord([(0.282, 0.062, 0.759, 0.012), (0.31, 0.073, 0.762, 0.009), (0.329, 0.06, 0.752, 0.004)])
+        self.oval((0.404, 0.062, 0.636), (0.016, 0.007, 0.011), SHADE, n=7)
+        self.oval((0.306, 0.070, 0.752), (0.014, 0.012, 0.012), SHADE, n=7)
+        self.cord(
+            [(0.285, 0.062, 0.770, 0.011), (0.312, 0.073, 0.774, 0.009), (0.332, 0.062, 0.762, 0.005)],
+            smooth=False,
+        )
         for s in (-1, 1):
             self.cord(
                 [
-                    (0.242, s * 0.025, 0.793, 0.027),
-                    (0.251, s * 0.041, 0.836, 0.02),
-                    (0.26, s * 0.056, 0.872, 0.003),
+                    (0.244, s * 0.026, 0.806, 0.026),
+                    (0.252, s * 0.042, 0.852, 0.019),
+                    (0.262, s * 0.055, 0.892, 0.004),
                 ]
             )
+        # Sculpted thick arched mane crest.
         self.cord(
             [
-                (0.027, 0, 0.525, 0.026),
-                (0.055, 0, 0.652, 0.037),
-                (0.112, 0, 0.751, 0.039),
-                (0.162, 0, 0.796, 0.039),
-                (0.239, 0, 0.823, 0.022),
+                (0.025, 0, 0.530, 0.028),
+                (0.054, 0, 0.662, 0.042),
+                (0.112, 0, 0.764, 0.044),
+                (0.166, 0, 0.810, 0.042),
+                (0.242, 0, 0.836, 0.024),
             ],
             SHADE,
         )
         if not self.relief:
-            for i in range(11):
-                a = i / 10
-                t = 0.57 + 0.247 * a
-                x = 0.046 + 0.168 * a * a
+            for i in range(13):
+                a = i / 12
+                t = 0.55 + 0.275 * a
+                x = 0.042 + 0.175 * a * a
                 self.cord(
                     [
-                        (x - 0.025, 0.011, t, 0.013),
-                        (x + 0.007, 0.051, t - 0.015, 0.016),
-                        (x + 0.039, 0.064, t - 0.047, 0.006),
+                        (x - 0.028, 0.012, t, 0.015),
+                        (x + 0.008, 0.052, t - 0.016, 0.018),
+                        (x + 0.042, 0.066, t - 0.050, 0.007),
                     ],
-                    n=6,
+                    SHADE,
+                    n=7,
                 )
+            # Crisp bronze-gold headstall bridle & reins.
             self.cord(
                 [
-                    (0.24, 0.05, 0.812, 0.008),
-                    (0.26, 0.082, 0.739, 0.009),
-                    (0.387, 0.078, 0.627, 0.007),
-                    (0.407, 0.065, 0.603, 0.005),
+                    (0.242, 0.052, 0.824, 0.009),
+                    (0.266, 0.084, 0.748, 0.009),
+                    (0.394, 0.078, 0.630, 0.008),
+                    (0.415, 0.064, 0.606, 0.006),
                 ],
                 GOLD,
             )
             self.cord(
-                [(0.367, 0.071, 0.62, 0.007), (0.257, 0.102, 0.57, 0.009), (0.05, 0.112, 0.59, 0.006)], GOLD
+                [(0.376, 0.072, 0.624, 0.008), (0.258, 0.104, 0.576, 0.009), (0.045, 0.114, 0.594, 0.007)],
+                GOLD,
             )
+
+
+def _chariot_wheel(g, cx, cy, cz, r):
+    """Refined four-spoked Classical chariot wheel peeking behind West pediment teams."""
+    rim = [(cx + r * cos(i * tau / 28), cy, cz + r * sin(i * tau / 28), r * 0.075) for i in range(29)]
+    g.tube(IVORY, [p[:3] for p in rim], [p[3] for p in rim], 7)
+    g.ell(GOLD, (cx, cy + 0.02, cz), (r * 0.16, r * 0.10, r * 0.16), 10)
+    for k in range(4):
+        a = k * pi * 0.5 + 0.35
+        g.tube(
+            IVORY,
+            [(cx, cy, cz), (cx + r * 0.95 * cos(a), cy, cz + r * 0.95 * sin(a))],
+            [r * 0.045, r * 0.036],
+            6,
+        )
 
 
 def metope(g, index, side):
@@ -914,7 +1192,6 @@ def metope(g, index, side):
         horse.horse(centaur=side == "S", stride=step)
         if side == "S":
             half = actor(ox + h * 0.155, 0.084, 0.077, 0.964 + 0.033 * step, 1)
-            # Keep the centaur's human body, omitting both the human legs and the tunic.
             half.figure(
                 0.038 * step - 0.013, ("strike", "wave", "thrust")[phase % 3], "beard", riding="centaur"
             )
@@ -945,7 +1222,6 @@ def metope(g, index, side):
             draped=side == "N" and index % 3 == 1,
             seat=low,
         )
-    # A narrow ground fillet joins silhouettes to the stone.
     g.tube(
         SHADE,
         [(-0.495, 0.014, 0.034), (-0.152, 0.028, 0.039), (0.181, 0.027, 0.037), (0.498, 0.014, 0.033)],
@@ -955,80 +1231,109 @@ def metope(g, index, side):
 
 
 def _pediment_reclining(g, x, scale, sign, draped):
-    """Knee raised above a reclined figure, resting on an outstretched arm."""
-    m = _Carving(g, x, 0.327, 0, scale, sign)
-    m.oval((0.0, 0, 0.082), (0.431, 0.098, 0.082), SHADE)
-    m.cord(
+    """Elgin-inspired reclining river god/deity leaning gracefully over rocky drapery."""
+    m = _Carving(g, x, 0.34, 0, scale, sign)
+    # Sculpted plinth/rock & draped cloth cushion supporting torso.
+    m.oval((-0.02, -0.01, 0.072), (0.48, 0.115, 0.072), SHADE)
+    m.oval((0.36, -0.01, 0.088), (0.19, 0.105, 0.086), SHADE)
+    # Fluid twisting torso (shoulders turned slightly forward toward viewer!).
+    m.rings(
         [
-            (-0.007, 0, 0.127, 0.099),
-            (0.112, 0, 0.175, 0.087),
-            (0.252, 0, 0.259, 0.112),
-            (0.373, 0, 0.334, 0.081),
+            (-0.02, 0.00, 0.125, 0.102, 0.088),
+            (0.11, 0.008, 0.178, 0.095, 0.084),
+            (0.24, 0.014, 0.258, 0.118, 0.094),
+            (0.36, 0.010, 0.332, 0.112, 0.082),
+            (0.41, 0.008, 0.376, 0.056, 0.048),
         ]
     )
-    m.head(0.44, 0, 0.413, "knot" if draped else "beard")
-    m.limb((0.369, -0.032, 0.307), (0.50, -0.013, 0.188), (0.547, 0.03, 0.033))
-    m.limb((0.278, 0.053, 0.282), (0.123, 0.086, 0.214), (-0.085, 0.082, 0.219))
-    m.limb((0.008, -0.03, 0.134), (-0.249, -0.052, 0.121), (-0.516, -0.074, 0.033), True)
-    m.limb((-0.025, 0.022, 0.118), (-0.189, 0.02, 0.273), (-0.394, 0.077, 0.03), True)
+    m.head(0.448, 0.012, 0.432, "knot" if draped else "beard")
+    # Supporting elbow pressed firmly down + extended graceful resting arm.
+    m.limb((0.358, -0.032, 0.312), (0.495, -0.015, 0.185), (0.525, 0.034, 0.042))
+    m.limb((0.268, 0.054, 0.286), (0.118, 0.086, 0.228), (-0.078, 0.082, 0.218))
+    # Heroic flowing legs with bent raised knee rising gently under the gable slope.
+    m.limb((0.008, -0.026, 0.132), (-0.252, -0.048, 0.124), (-0.532, -0.068, 0.034), True)
+    m.limb((-0.022, 0.026, 0.124), (-0.188, 0.034, 0.292), (-0.412, 0.072, 0.034), True)
     if draped:
-        m.oval((-0.066, 0, 0.127), (0.182, 0.106, 0.089))
-        for j in range(9):
-            u = j * 0.034
-            m.cord(
-                [
-                    (-0.251 + u, 0.065, 0.201 + 0.051 * cos(j * 0.36), 0.009),
-                    (-0.19 + u, 0.104, 0.163 - 0.044 * sin(j * 0.46), 0.016),
-                    (-0.158 + u, 0.106, 0.101, 0.011),
-                    (-0.072 + u, 0.095, 0.065, 0.006),
-                ]
-            )
-        for i in range(4):
-            t = i * 0.038
-            m.cord(
-                [
-                    (0.181 + t, 0.075, 0.334 + t * 0.42, 0.014),
-                    (0.204 + t, 0.103, 0.241 + t * 0.48, 0.019),
-                    (0.273 + t, 0.078, 0.199 + t * 0.61, 0.013),
-                ]
-            )
+        # Sweeping organic himation folds across thighs & hips (wet-drapery ridges, no floating tubes).
+        m.rings(
+            [
+                (-0.41, 0.008, 0.065, 0.112, 0.095),
+                (-0.27, 0.016, 0.145, 0.128, 0.104),
+                (-0.14, 0.018, 0.182, 0.136, 0.106),
+                (-0.01, 0.012, 0.138, 0.132, 0.100),
+                (0.11, 0.010, 0.155, 0.112, 0.092),
+            ],
+            pleats=12,
+            diag=2.1,
+        )
+        m.cord(
+            [
+                (0.14, 0.082, 0.295, 0.022),
+                (0.03, 0.106, 0.195, 0.024),
+                (-0.10, 0.104, 0.118, 0.020),
+                (-0.24, 0.096, 0.072, 0.014),
+            ]
+        )
 
 
 def _pediment_tree(g):
-    # The west pediment's largely lost centre allows several readings.
-    g.tube(
-        SHADE,
-        [
-            (0, 0.15, 0.009),
-            (0, 0.15, 0.096),
-            (-0.061, 0.148, 0.465),
-            (0.061, 0.157, 0.885),
-            (-0.041, 0.146, 1.331),
-            (0.011, 0.158, 1.782),
-            (0.042, 0.166, 2.44),
-        ],
-        [0.094, 0.091, 0.083, 0.071, 0.069, 0.036, 0.011],
-    )
-    for i in range(7):
-        s = -1 if i % 2 else 1
-        z = 1.25 + i * 0.145
-        d = 0.277 + 0.083 * cos(i * 1.44)
-        g.tube(
-            IVORY,
-            [(0, 0.157, z), (s * d * 0.68, 0.165, z + 0.173), (s * d, 0.137, z + 0.41)],
-            [0.034, 0.026, 0.009],
-        )
-        for j in range(7):
-            u = j / 6
-            a = s * d * (0.45 + 0.55 * u)
-            x = a + (-1) ** j * 0.104
-            h = z + 0.102 + 0.31 * u
-            g.tube(
-                IVORY,
-                [(a, 0.137, h), (0.5 * (x + a), 0.167, h + 0.06), (x, 0.137, h + 0.111)],
-                [0.009, 0.037, 0.003],
-                n=7,
-            )
+    """Gnarled sacred Attic olive tree with branching boughs & layered lanceolate leaf clusters."""
+    # Flared ancient trunk root anchored cleanly on pediment floor.
+    trunk = [
+        (0.0, 0.17, -0.02, 0.165),
+        (0.02, 0.17, 0.14, 0.122),
+        (-0.07, 0.16, 0.48, 0.102),
+        (0.06, 0.16, 0.88, 0.092),
+        (-0.05, 0.15, 1.28, 0.080),
+        (0.02, 0.16, 1.66, 0.056),
+        (0.05, 0.17, 2.02, 0.030),
+    ]
+    pts = _smooth_pts(trunk, 3)
+    g.tube(OLIVE_WOOD, [p[:3] for p in pts], [p[3] for p in pts], 10)
+    # Root buttresses gripping the stone floor.
+    for s in (-1, 1):
+        rpts = _smooth_pts([(0.0, 0.17, 0.20, 0.058), (s * 0.14, 0.18, 0.06, 0.046), (s * 0.28, 0.19, 0.01, 0.022)], 2)
+        g.tube(OLIVE_WOOD, [p[:3] for p in rpts], [p[3] for p in rpts], 7)
+
+    # Organic primary boughs radiating gracefully to fit the apex triangle.
+    boughs = [
+        [(-0.03, 0.15, 1.22, 0.056), (-0.34, 0.16, 1.52, 0.040), (-0.64, 0.14, 1.78, 0.022)],
+        [(0.04, 0.16, 1.15, 0.058), (0.36, 0.15, 1.48, 0.042), (0.68, 0.14, 1.72, 0.022)],
+        [(-0.02, 0.16, 1.55, 0.046), (-0.28, 0.18, 1.96, 0.030), (-0.48, 0.16, 2.28, 0.016)],
+        [(0.03, 0.16, 1.50, 0.048), (0.28, 0.17, 1.92, 0.032), (0.50, 0.15, 2.26, 0.016)],
+        [(0.01, 0.16, 1.72, 0.038), (-0.06, 0.18, 2.22, 0.024), (0.04, 0.17, 2.66, 0.012)],
+        [(-0.06, 0.17, 0.96, 0.042), (-0.32, 0.19, 1.16, 0.026), (-0.52, 0.18, 1.32, 0.014)],
+        [(0.07, 0.16, 0.94, 0.040), (0.30, 0.18, 1.16, 0.025), (0.50, 0.17, 1.34, 0.014)],
+    ]
+    local_rng = Random(719)
+    for bough in boughs:
+        bp = _smooth_pts(bough, 3)
+        g.tube(OLIVE_WOOD, [p[:3] for p in bp], [p[3] for p in bp], 8)
+        # Crown each bough with lush multi-layered clusters of sculpted lanceolate olive leaves.
+        for idx, (bx, by, bz, _) in enumerate(bp[1:]):
+            n_leaves = 5 if idx < len(bp) - 2 else 7
+            for k in range(n_leaves):
+                ang = local_rng.uniform(0, tau)
+                tilt = local_rng.uniform(0.15, 0.72)
+                ln = local_rng.uniform(0.14, 0.25)
+                dx = cos(ang) * ln
+                dz = sin(ang) * ln * 0.85 + 0.04 * tilt
+                dy = local_rng.uniform(-0.07, 0.09)
+                mat = GOLD if local_rng.random() < 0.07 else OLIVE_LEAF
+                g.tube(
+                    mat,
+                    [
+                        (bx, by, bz),
+                        (bx + dx * 0.45, by + dy + 0.035, bz + dz * 0.55),
+                        (bx + dx, by + dy, bz + dz),
+                    ],
+                    [0.010, 0.046, 0.008],
+                    7,
+                )
+        # Small olive fruits peeking softly in gilt-bronze near inner clusters.
+        ex, ey, ez, _ = bp[len(bp) // 2]
+        for k in range(2):
+            g.ell(GOLD, (ex + local_rng.uniform(-0.08, 0.08), ey + 0.06, ez + local_rng.uniform(-0.06, 0.06)), (0.026, 0.022, 0.032), 7)
 
 
 def pediment(g, east, ruined):
@@ -1037,16 +1342,19 @@ def pediment(g, east, ruined):
         return
     if east:
         # Zeus seated, Athena armed. Other gods react to the birth.
-        zeus = _Carving(g, -0.786, 0.327, 0, 2.457, 1)
-        zeus.figure(-0.058, "rest", "beard", seat=True)
+        zeus = _Carving(g, -0.786, 0.34, 0, 2.457, 1)
+        zeus.figure(-0.058, "rest", "beard", seat=True, cloak=True)
         zeus.cord(
             [(-0.143, -0.061, 0.066, 0.025), (-0.143, -0.061, 0.687, 0.024), (-0.138, -0.061, 0.827, 0.011)],
             SHADE,
+            smooth=False,
         )
         zeus.cord(
-            [(0.244, 0.062, 0.006, 0.011), (0.244, 0.062, 0.621, 0.012), (0.248, 0.062, 1.034, 0.01)], GOLD
+            [(0.244, 0.062, 0.006, 0.011), (0.244, 0.062, 0.621, 0.012), (0.248, 0.062, 1.034, 0.01)],
+            GOLD,
+            smooth=False,
         )
-        athena = _Carving(g, 0.83, 0.336, 0, 2.411, -1)
+        athena = _Carving(g, 0.83, 0.35, 0, 2.411, -1)
         athena.figure(-0.06, "ward", "helm", draped=True)
         athena.cord(
             [
@@ -1057,352 +1365,739 @@ def pediment(g, east, ruined):
                 (-0.123, 0.097, 1.109, 0.001),
             ],
             GOLD,
+            smooth=False,
         )
         for sign in (-1, 1):
-            _Carving(g, sign * 2.19, 0.307, 0, 2.176, sign).figure(0.031, "wave", "knot", True)
-            _Carving(g, sign * 3.395, 0.343, 0, 1.952, -sign).figure(-0.053, "rest", "knot", True)
-            _Carving(g, sign * 4.65, 0.352, 0, 1.719, sign).figure(
+            _Carving(g, sign * 2.19, 0.32, 0, 2.176, sign).figure(0.031, "wave", "knot", True)
+            _Carving(g, sign * 3.395, 0.35, 0, 1.952, -sign).figure(-0.053, "rest", "knot", True)
+            _Carving(g, sign * 4.65, 0.36, 0, 1.719, sign).figure(
                 0.023, "wave", "beard" if sign < 0 else "knot", True
             )
             for k in range(2):
                 _Carving(
-                    g, sign * (5.887 + 1.064 * k), 0.292 + 0.089 * k, 0, 1.603 - 0.195 * k, -sign
+                    g, sign * (5.887 + 1.064 * k), 0.30 + 0.089 * k, 0, 1.603 - 0.195 * k, -sign
                 ).figure(0.041 - 0.093 * k, "rest", "knot", True, seat=True)
             _pediment_reclining(g, sign * 8.32, 1.626, -sign, sign > 0)
-            # Helios rising and Selene setting. Only the necks and heads show above the edge.
             for j in range(4):
                 scale = 1.011 - j * 0.097
                 horse = _Carving(
-                    g, sign * (9.631 + 0.446 * j), 0.183 + 0.159 * j, -0.301 * scale, scale, -sign
+                    g, sign * (9.631 + 0.446 * j), 0.19 + 0.159 * j, -0.301 * scale, scale, -sign
                 )
                 horse.neck()
             for j in range(7):
                 g.ell(SHADE, (sign * (9.291 + 0.416 * j), 0.371, 0.073), (0.351, 0.24, 0.07 + 0.007 * sin(j)))
     else:
         _pediment_tree(g)
-        athena = _Carving(g, -0.837, 0.377, 0, 2.417, 1)
-        athena.figure(-0.092, "ward", "helm", True)
+        athena = _Carving(g, -0.89, 0.38, 0, 2.42, 1)
+        athena.figure(-0.105, "ward", "helm", draped=True)
         athena.cord(
             [
                 (-0.328, 0.029, 0.123, 0.008),
                 (-0.173, 0.071, 0.583, 0.011),
                 (-0.014, 0.06, 1.061, 0.01),
-                (-0.009, 0.06, 1.09, 0.019),
-                (0.003, 0.06, 1.134, 0.001),
+                (-0.009, 0.06, 1.09, 0.022),
+                (0.003, 0.06, 1.142, 0.002),
             ],
             GOLD,
+            smooth=False,
         )
-        lord = _Carving(g, 0.895, 0.342, 0, 2.548, -1)
-        lord.figure(-0.094, "wave", "beard")
-        lord.cord([(0.239, 0.043, 0.042, 0.009), (0.129, 0.037, 1.017, 0.011)], GOLD)
+        lord = _Carving(g, 0.96, 0.35, 0, 2.52, -1)
+        lord.figure(-0.115, "wave", "beard", draped=False, cloak=True)
+        lord.cord([(0.239, 0.043, 0.042, 0.010), (0.129, 0.037, 1.017, 0.011)], GOLD, smooth=False)
         for i in (-1, 0, 1):
             lord.cord(
                 [
                     (0.129, 0.037, 1.008, 0.011),
-                    (0.119 + i * 0.043, 0.036, 1.022, 0.012),
-                    (0.105 + i * 0.043, 0.039, 1.097, 0.003),
+                    (0.119 + i * 0.048, 0.036, 1.028, 0.012),
+                    (0.105 + i * 0.048, 0.039, 1.112, 0.003),
                 ],
                 GOLD,
+                smooth=False,
             )
         for sign in (-1, 1):
-            _Carving(g, sign * 2.412, 0.347, 0, 2.059, -sign).figure(0.082, "wave", "knot", True)
-            # Chariot teams bracket the confrontation.
+            _Carving(g, sign * 2.46, 0.35, 0, 2.04, -sign).figure(0.088, "wave", "knot", True)
+            _chariot_wheel(g, sign * 5.02, 0.25, 0.52, 0.44)
             for i in range(2):
-                _Carving(g, sign * (4.265 - 0.402 * i), 0.266 + 0.285 * i, 0, 1.742 - 0.078 * i, -sign).horse(
+                _Carving(g, sign * (4.265 - 0.402 * i), 0.275 + 0.285 * i, 0, 1.742 - 0.078 * i, -sign).horse(
                     stride=sign
                 )
-            _Carving(g, sign * 5.604, 0.351, 0, 1.683, -sign).figure(0.092, "rest", "knot", True)
-            _Carving(g, sign * 6.597, 0.337, 0, 1.497, -sign).figure(-0.053, "rest", "beard", False, True)
-            _Carving(g, sign * 7.58, 0.284, 0, 1.232, sign).figure(-0.063, "wave", "knot", True, True)
-            _pediment_reclining(g, sign * 8.967, 1.567, -sign, True)
-            _pediment_reclining(g, sign * 10.667, 1.277, -sign, False)
+            _Carving(g, sign * 5.65, 0.355, 0, 1.66, -sign).figure(0.082, "rest", "knot", True)
+            _Carving(g, sign * 6.62, 0.34, 0, 1.48, -sign).figure(-0.053, "rest", "beard", False, True)
+            _Carving(g, sign * 7.60, 0.295, 0, 1.22, sign).figure(-0.063, "wave", "knot", True, True)
+            _pediment_reclining(g, sign * 8.98, 1.56, -sign, True)
+            _pediment_reclining(g, sign * 10.68, 1.27, -sign, False)
 
 
 def athena(g):
-    """Chryselephantine group. Stance after the Varvakeion statuette, NAM Γ129."""
+    """Museum-grade chryselephantine Athena Parthenos after Varvakeion statuette (NAM Γ129)."""
 
-    def ring(x, y, z, r, d=None, n=32):
+    def ring(x, y, z, r, d=None, n=36):
         return [(x + r * cos(tau * j / n), y + (d or r) * sin(tau * j / n), z) for j in range(n)]
 
-    def rod(m, a, b, r, s=None):
-        g.tube(m, [a, b], [r, s or r], 12)
+    def rod(m, a, b, r, s=None, n=12):
+        g.tube(m, [a, b], [r, s or r], n)
 
+    def scord(m, pts, n=12):
+        sp = _smooth_pts(pts, 3)
+        g.tube(m, [p[:3] for p in sp], [p[3] for p in sp], n)
+
+    # ── 1. Stepped Pentelic & Eleusinian limestone pedestal + Birth of Pandora gilt frieze ──
     for z, w, d, h, m in [
-        (0.13, 7.5, 3.6, 0.26, IVORY),
-        (0.53, 7.18, 3.34, 0.54, BRONZE),
-        (0.86, 7.46, 3.54, 0.12, GOLD),
-        (0.98, 7.35, 3.48, 0.12, IVORY),
+        (0.11, 7.62, 3.74, 0.22, IVORY),
+        (0.27, 7.36, 3.52, 0.10, IVORY),
+        (0.56, 7.18, 3.36, 0.48, ELEUS),
+        (0.84, 7.34, 3.48, 0.08, GOLD),
+        (0.95, 7.50, 3.60, 0.14, IVORY),
+        (1.03, 7.38, 3.50, 0.04, GOLD),
     ]:
-        g.box(m, (0, 0, z), (w, d, h), b=0.025)
-    for j in range(-13, 14):
-        x = j * 0.26
-        g.ell(GOLD, (x, 1.67, 0.54), (0.086, 0.044, 0.086))
-        for k in range(6):
-            a = tau * k / 6
-            g.ell(GOLD, (x + 0.086 * cos(a), 1.68, 0.54 + 0.116 * sin(a)), (0.032, 0.024, 0.052), 8)
-
-    # Open sandals and a belted, deeply folded peplos with turned-down overfold.
-    for x, y in [(-0.55, 0.68), (0.65, 0.35)]:
-        g.ell(GOLD, (x, y, 1.17), (0.38, 0.75, 0.135))
-        g.ell(IVORY, (x, y, 1.35), (0.35, 0.69, 0.16))
-        for k in (-1, 1):
-            rod(GOLD, (x + 0.3 * k, y + 0.4, 1.36), (x - 0.17 * k, y + 0.05, 1.65), 0.064)
-
-    def fabric(rows):
-        loops = []
-        for z, x, w, d, amp in rows:
-            loop = []
-            for i in range(168):
-                a = tau * i / 168
-                t = a + 0.064 * sin(a * 3 + 0.75 * z) + 0.052 * cos(z * 0.75 + 2 * a)
-                r = 1 + amp * (0.76 * sin(22 * t) + 0.24 * cos(44 * t))
-                loop.append((x + w * r * cos(a), d * r * sin(a), z))
-            loops.append(loop)
-        g.loft(GOLD, loops)
-        g.tube(BRONZE, loops[0] + [loops[0][0]], [0.026] * 169, 6)
-
-    fabric(
-        [
-            (1.45, 0, 1.38, 0.99, 0.1),
-            (1.65, 0, 1.36, 0.98, 0.1),
-            (2.8, -0.03, 1.22, 0.88, 0.085),
-            (3.6, 0, 1.2, 0.87, 0.09),
-            (4.65, -0.09, 1.17, 0.81, 0.07),
-            (5.49, -0.07, 1.05, 0.7, 0.06),
-            (6.24, -0.035, 0.86, 0.64, 0.05),
-        ]
-    )
-    fabric(
-        [
-            (5.22, -0.07, 1.25, 0.89, 0.065),
-            (5.78, -0.06, 1.06, 0.77, 0.055),
-            (6.13, -0.04, 0.89, 0.69, 0.048),
-            (6.44, 0, 1.05, 0.78, 0.065),
-            (6.99, 0, 1.22, 0.83, 0.052),
-            (7.39, 0, 1.35, 0.92, 0.041),
-            (7.85, 0, 1.48, 0.78, 0.048),
-            (8.11, 0, 1.34, 0.63, 0.04),
-            (8.34, 0, 0.49, 0.45, 0.02),
-        ]
-    )
-    g.loft(
-        BRONZE,
-        [ring(0, 0, z, w, d) for z, w, d in [(6.03, 1, 0.77), (6.17, 0.97, 0.75), (6.26, 1.025, 0.789)]],
-    )
-    g.loft(
-        BRONZE,
-        [
-            ring(0, 0, z, w, d)
-            for z, w, d in [(7.31, 1.34, 0.99), (7.8, 1.61, 0.945), (8.09, 1.44, 0.76), (8.43, 0.51, 0.47)]
-        ],
-    )
-    for i in range(17):
-        a = pi * i / 16
-        g.ell(GOLD, (1.36 * cos(a), 0.99 * sin(a), 7.32 + 0.055 * cos(i * pi)), (0.113, 0.095, 0.145))
-    g.ell(GOLD, (0, 0.965, 7.63), (0.35, 0.158, 0.382))
-    for k in (-1, 1):
-        g.ell(SHADE, (0.118 * k, 1.11, 7.68), (0.063, 0.025, 0.024))
-        for j in range(3):
-            g.tube(
-                BRONZE,
-                [
-                    (
-                        k * (0.49 + 0.091 * j + 0.075 * sin(i * 1.48)),
-                        0.093 + 0.043 * i - 0.08 * j,
-                        9.91 - 0.116 * i,
-                    )
-                    for i in range(20)
-                ],
-                [0.112] * 19 + [0.029],
-            )
-
-    # Head and three sweeping helmet crests.
-    rod(IVORY, (0, 0, 8.17), (0, 0, 9.32), 0.435, 0.37)
-    g.loft(
-        IVORY,
-        [
-            ring(0, y, z, r, d)
-            for z, y, r, d in [
-                (8.65, 0.42, 0.176, 0.193),
-                (8.79, 0.218, 0.415, 0.441),
-                (9.17, 0.089, 0.606, 0.61),
-                (9.53, 0.033, 0.641, 0.651),
-                (9.98, 0, 0.633, 0.697),
-                (10.25, 0, 0.41, 0.5),
-            ]
-        ],
-    )
-    for k in (-1, 1):
-        g.ell(IVORY, (k * 0.248, 0.64, 9.33), (0.163, 0.048, 0.061))
-        g.ell(SHADE, (k * 0.235, 0.69, 9.329), (0.046, 0.019, 0.047))
-        g.tube(
-            BRONZE,
-            [(k * 0.081, 0.703, 9.433), (k * 0.258, 0.661, 9.49), (k * 0.477, 0.477, 9.45)],
-            [0.018, 0.026, 0.014],
+        g.box(m, (0, 0, z), (w, d, h), b=0.018)
+    # 17 varied gilded classical relief deities enacting the Birth of Pandora along the front face.
+    for idx in range(-8, 9):
+        fx = idx * 0.405
+        fz = 0.34
+        tilt = 0.045 * sin(idx * 1.7)
+        raise_l = idx % 3 == 0
+        raise_r = idx % 2 == 0
+        # Draped lower robe
+        g.loft(
+            GOLD,
+            [
+                [(fx - 0.088, 1.685, fz), (fx + 0.088, 1.685, fz), (fx + 0.075, 1.745, fz), (fx - 0.075, 1.745, fz)],
+                [(fx - 0.068 + tilt, 1.685, fz + 0.22), (fx + 0.068 + tilt, 1.685, fz + 0.22), (fx + 0.058 + tilt, 1.752, fz + 0.22), (fx - 0.058 + tilt, 1.752, fz + 0.22)],
+                [(fx - 0.072 + tilt * 1.2, 1.685, fz + 0.34), (fx + 0.072 + tilt * 1.2, 1.685, fz + 0.34), (fx + 0.052 + tilt * 1.2, 1.748, fz + 0.34), (fx - 0.052 + tilt * 1.2, 1.748, fz + 0.34)],
+            ],
+            smooth=True,
         )
-        g.ell(GOLD, (k * 0.614, 0.058, 9.985), (0.153, 0.462, 0.575))
-    rod(IVORY, (0, 0.66, 9.48), (0, 0.735, 9.12), 0.046, 0.091)
-    g.ell(RED, (0, 0.686, 8.959), (0.14, 0.029, 0.027))
-    g.loft(
-        GOLD,
-        [
-            ring(0, 0, z, w, d)
-            for z, w, d in [
-                (9.73, 0.728, 0.797),
-                (9.84, 0.757, 0.832),
-                (9.9, 0.705, 0.784),
-                (10.27, 0.633, 0.72),
-                (10.51, 0.39, 0.52),
-                (10.59, 0.15, 0.27),
-            ]
-        ],
-    )
-    for k in (-1, 0, 1):
-        x = 0.56 * k
-        h = 11.86 - 0.581 * abs(k)
-        rod(GOLD, (x * 0.71, 0, 10.32), (x, 0.03, h - 0.621), 0.15, 0.09)
+        g.ell(GOLD, (fx + tilt * 1.3, 1.732, fz + 0.402), (0.044, 0.036, 0.052), 8)
         g.tube(
             GOLD,
-            [(x, 0.31 - 0.093 * j, h - 0.47 - 0.024 * (j - 2) ** 2) for j in range(14)],
-            [0.12] * 13 + [0.037],
+            [(fx - 0.068 + tilt, 1.725, fz + 0.32), (fx - 0.125 + tilt, 1.745, fz + (0.41 if raise_l else 0.24))],
+            [0.020, 0.012],
+            6,
         )
-        for j in range(23):
-            s = j / 2
-            rod(
-                RED,
-                (x, 0.31 - 0.093 * s, h - 0.47 - 0.024 * (s - 2) ** 2),
-                (x * 1.19, 0.53 - 0.155 * s, h - 0.03 * (s - 2) ** 2),
-                0.044,
-                0.095,
-            )
+        g.tube(
+            GOLD,
+            [(fx + 0.068 + tilt, 1.725, fz + 0.32), (fx + 0.125 + tilt, 1.745, fz + (0.40 if raise_r else 0.24))],
+            [0.020, 0.012],
+            6,
+        )
 
-    # Nike in the outstretched right hand. A slender support as in the Roman copy.
+    # ── 2. Tyrrhenian thick-soled gilt sandals & sculpted ivory toes ──
+    for side_idx, (x, y, rot_z) in enumerate([(-0.56, 0.62, -0.10), (0.64, 0.44, 0.24)]):
+        g.ell(GOLD, (x, y, 1.15), (0.37, 0.72, 0.115), 24)
+        g.ell(BRONZE, (x, y, 1.15), (0.385, 0.735, 0.042), 24)
+        g.ell(CHRYS_IVORY, (x, y - 0.05, 1.31), (0.31, 0.60, 0.145), 20)
+        # Sculpted five ivory toes peaking over the gilded sandal edge.
+        for ti in range(5):
+            tx = x + (ti - 2.0) * 0.115 * (-1 if side_idx else 1)
+            tr = 0.072 - ti * 0.008
+            ty = y + 0.50 - ti * 0.028
+            g.ell(CHRYS_IVORY, (tx, ty, 1.29), (tr, tr * 1.35, 0.055), 10)
+        for k in (-1, 1):
+            rod(GOLD, (x + 0.27 * k, y + 0.34, 1.30), (x - 0.16 * k, y - 0.04, 1.56), 0.038, 0.032, 8)
+            rod(GOLD, (x + 0.22 * k, y - 0.08, 1.32), (x + 0.18 * k, y + 0.22, 1.48), 0.032, 0.028, 8)
+
+    # ── 3. Asymmetric contrapposto peplos & V-draped apoptygma overfold ──
+    n_drape = 180
+    # Main skirt (z=1.34..6.22): deep Doric vertical flutes on right (-X), clinging bent left knee (+X, z=3.2..4.4).
+    skirt_rows = []
+    skirt_levels = [
+        (1.34, -0.02, 1.38, 0.96, 0.095),
+        (1.62, -0.02, 1.36, 0.95, 0.096),
+        (2.05, -0.02, 1.30, 0.92, 0.094),
+        (2.55, -0.02, 1.26, 0.90, 0.092),
+        (3.05, -0.01, 1.23, 0.88, 0.090),
+        (3.52, 0.00, 1.21, 0.87, 0.086),
+        (3.96, -0.01, 1.19, 0.85, 0.082),
+        (4.42, -0.03, 1.17, 0.83, 0.078),
+        (4.92, -0.05, 1.12, 0.78, 0.072),
+        (5.45, -0.05, 1.03, 0.71, 0.064),
+        (5.90, -0.03, 0.92, 0.66, 0.054),
+        (6.22, -0.02, 0.84, 0.62, 0.044),
+    ]
+    for z, cx, w, d, amp in skirt_levels:
+        row = []
+        # Contrapposto bent left knee presses softly forward around x=+0.45, y=+front, z=3.55..4.15.
+        knee_z = max(0.0, 1.0 - ((z - 3.72) / 1.05) ** 2)
+        thigh_z = max(0.0, 1.0 - ((z - 4.85) / 1.25) ** 2)
+        for i in range(n_drape):
+            a = tau * i / n_drape
+            ca, sa = cos(a), sin(a)
+            front = max(0.0, sa)
+            left_side = max(0.0, ca)
+            knee_mask = (max(0.0, cos(a - 1.08)) ** 3.2) * knee_z
+            thigh_mask = (max(0.0, cos(a - 1.02)) ** 2.6) * thigh_z
+            # Deep vertical catenary pleats on straight right leg; taut smooth cloth over bent left knee!
+            flute_phase = 16.0 * (a + 0.045 * sin(2 * a + 0.42 * z))
+            deep_fold = 0.78 * cos(flute_phase) + 0.22 * cos(2 * flute_phase + 0.35) - 0.16 * abs(cos(flute_phase))
+            # Soft diagonal radiating tension ridges fanning from knee cap.
+            diag_fold = 0.38 * sin(18.0 * (a - 0.28 * (z - 3.72))) * thigh_mask
+            damp = max(0.14, 1.0 - 0.84 * knee_mask - 0.32 * thigh_mask)
+            r = 1.0 + amp * (deep_fold * damp + diag_fold)
+            px = cx + w * r * ca + 0.08 * knee_mask
+            py = d * r * sa + 0.26 * knee_mask + 0.13 * thigh_mask
+            row.append((px, py, z))
+        skirt_rows.append(row)
+    g.loft(GOLD, skirt_rows)
+    g.tube(BRONZE, skirt_rows[0] + [skirt_rows[0][0]], [0.030] * (n_drape + 1), 6)
+
+    # Apoptygma (overfold) with graceful scalloped V-lower edge & soft kolpos pouch over the waist.
+    apo_rows = []
+    apo_fracs = [0.0, 0.10, 0.24, 0.40, 0.56, 0.70, 0.82, 0.92, 1.0]
+    for f in apo_fracs:
+        row = []
+        # Base waist-to-shoulder profile + soft feminine chest fullness around f=0.72..0.85.
+        w = 1.24 - 0.34 * sin(pi * min(1.0, f * 1.15)) + 0.42 * max(0.0, (f - 0.42) / 0.58) ** 0.85
+        d = 0.89 - 0.21 * sin(pi * min(1.0, f * 1.15)) + 0.16 * max(0.0, (f - 0.42) / 0.58) ** 0.90
+        if f > 0.90:
+            t_sh = (f - 0.90) / 0.10
+            w *= 1.0 - 0.58 * t_sh
+            d *= 1.0 - 0.42 * t_sh
+        amp = 0.078 * (1.0 - 0.52 * f)
+        for i in range(n_drape):
+            a = tau * i / n_drape
+            ca, sa = cos(a), sin(a)
+            # Signature V-shaped dipping overfold sides / slightly higher center front.
+            dip = 0.36 * (cos(2 * a) ** 2) * (1.0 - f) ** 1.35
+            z = 4.78 + f * 3.56 - dip
+            # Soft kolpos overhang swelling gently just above the girdle.
+            kolpos = 0.12 * max(0.0, 1.0 - ((f - 0.34) / 0.16) ** 2)
+            # Sculpted feminine bust beneath clinging upper peplos folds.
+            bust_f = max(0.0, 1.0 - ((f - 0.72) / 0.16) ** 2)
+            bust = 0.19 * bust_f * max(0.0, sa) * (max(0.0, cos(a - 1.15)) ** 2.2 + max(0.0, cos(a - 1.99)) ** 2.2)
+            flute_phase = 20.0 * (a + 0.04 * sin(3 * a + 0.5 * z))
+            fold = 0.72 * cos(flute_phase) + 0.28 * cos(2 * flute_phase + 0.4)
+            r = 1.0 + amp * fold * (1.0 - 0.45 * bust_f) + kolpos
+            row.append((w * r * ca, d * r * sa + bust, z))
+        apo_rows.append(row)
+    g.loft(GOLD, apo_rows)
+    g.tube(BRONZE, apo_rows[0] + [apo_rows[0][0]], [0.025] * (n_drape + 1), 6)
+
+    # ── 4. Twisted cord girdle & twin knotted gilded-bronze serpents at waist ──
+    belt_pts = [
+        (0.95 * cos(tau * i / 72), 0.72 * sin(tau * i / 72), 6.18 - 0.06 * sin(tau * i / 72) ** 2 + 0.015 * sin(tau * i / 3), 0.056)
+        for i in range(73)
+    ]
+    g.tube(BRONZE, [p[:3] for p in belt_pts], [p[3] for p in belt_pts], 10)
     for k in (-1, 1):
-        g.ell(GOLD, (k * 1.324, 0.024, 7.673), (0.443, 0.644, 0.568))
-    g.tube(
-        IVORY,
-        [
-            (-1.37, 0, 7.83),
-            (-1.65, 0.144, 7.18),
-            (-1.92, 0.354, 6.24),
-            (-2.23, 0.67, 6.32),
-            (-2.82, 1.06, 6.62),
-        ],
-        [0.357, 0.353, 0.285, 0.28, 0.174],
-        18,
-    )
-    g.ell(IVORY, (-2.94, 1.07, 6.65), (0.538, 0.247, 0.143))
+        sk = [
+            (k * 0.48, 0.67, 6.16, 0.052),
+            (k * 0.22, 0.78, 6.11, 0.058),
+            (k * 0.05, 0.85, 6.18, 0.055),
+            (-k * 0.14, 0.90, 6.14, 0.060),
+            (-k * 0.25, 0.93, 6.08, 0.048),
+        ]
+        scord(SERPENT, sk, 10)
+        g.ell(GOLD, (-k * 0.27, 0.94, 6.07), (0.052, 0.072, 0.046), 10)
+        g.ell(OBSIDIAN, (-k * 0.30, 0.99, 6.08), (0.016, 0.014, 0.016), 6)
+
+    # ── 5. Scaly Aegis capelet, 14 curling fringe snakes & Medusa Gorgoneion ──
+    aegis_rows = []
+    n_ae = 96
+    for row_i, frac in enumerate((0.0, 0.22, 0.48, 0.74, 1.0)):
+        row = []
+        for i in range(n_ae):
+            a = tau * i / n_ae
+            ca, sa = cos(a), sin(a)
+            # Scalloped V-capelet plunging deeply across chest & back, hugging shoulders.
+            v_dip = 0.72 * (abs(sa) ** 1.45) * (1.0 - frac)
+            scallop = 0.08 * sin(12 * a) * (1.0 - frac)
+            z = 7.42 + frac * 1.02 - v_dip - scallop
+            rx = (1.42 - 0.18 * (1.0 - frac)) * (1.0 - 0.56 * max(0.0, frac - 0.65) / 0.35)
+            ry = (0.98 - 0.12 * (1.0 - frac)) * (1.0 - 0.45 * max(0.0, frac - 0.65) / 0.35)
+            bust_bump = 0.14 * max(0.0, sa) * (1.0 - 0.5 * abs(frac - 0.48))
+            row.append((rx * ca, ry * sa + bust_bump, z))
+        aegis_rows.append(row)
+    g.loft(BRONZE, aegis_rows)
+    # Sculpted overlapping gilded-bronze scales across the front & shoulders of the Aegis!
+    for srow in range(5):
+        fr = 0.14 + srow * 0.15
+        cnt = 17 - srow
+        for j in range(cnt):
+            a = 0.14 + (pi - 0.28) * (j + 0.5 * (srow % 2)) / max(1, cnt - 1)
+            ca, sa = cos(a), sin(a)
+            v_dip = 0.72 * (abs(sa) ** 1.45) * (1.0 - fr)
+            z = 7.42 + fr * 1.02 - v_dip
+            rx = (1.43 - 0.18 * (1.0 - fr)) * (1.0 - 0.56 * max(0.0, fr - 0.65) / 0.35)
+            ry = (0.99 - 0.12 * (1.0 - fr)) * (1.0 - 0.45 * max(0.0, fr - 0.65) / 0.35)
+            bust_bump = 0.145 * max(0.0, sa) * (1.0 - 0.5 * abs(fr - 0.48))
+            g.ell(GOLD, (rx * ca, ry * sa + bust_bump + 0.015, z), (0.095, 0.042, 0.095), 8)
+    # 14 rearing sculpted fringe snakes curling dynamically along the scalloped Aegis edge.
+    for j in range(14):
+        a = 0.10 + (pi - 0.20) * j / 13.0
+        ca, sa = cos(a), sin(a)
+        z0 = 7.42 - 0.72 * (abs(sa) ** 1.45)
+        x0, y0 = 1.26 * ca, 0.96 * sa + 0.08 * sa
+        out_dir = 1 if ca >= 0 else -1
+        scord(
+            SERPENT,
+            [
+                (x0, y0, z0 + 0.08, 0.042),
+                (x0 + 0.14 * ca, y0 + 0.18 * sa, z0 - 0.06, 0.038),
+                (x0 + 0.22 * ca + out_dir * 0.06, y0 + 0.30 * sa, z0 + 0.06, 0.030),
+                (x0 + 0.18 * ca + out_dir * 0.10, y0 + 0.36 * sa, z0 + 0.16, 0.022),
+            ],
+            8,
+        )
+        g.ell(GOLD, (x0 + 0.18 * ca + out_dir * 0.11, y0 + 0.37 * sa, z0 + 0.17), (0.026, 0.036, 0.026), 7)
+
+    # Central Medusa Gorgoneion medallion (serene face framed by coiled snakes & tiny wings!).
+    mx, my, mz = 0.0, 1.07, 7.52
+    g.ell(BRONZE, (mx, my - 0.02, mz), (0.42, 0.12, 0.44), 24)
+    g.ell(GOLD, (mx, my + 0.04, mz), (0.32, 0.14, 0.36), 22)
+    g.ell(CHRYS_IVORY, (mx, my + 0.11, mz), (0.21, 0.10, 0.25), 18)
+    for k in (-1, 1):
+        g.ell(OBSIDIAN, (k * 0.075, my + 0.195, mz + 0.045), (0.028, 0.015, 0.024), 7)
+        # Tiny Gorgoneion temple wings.
+        g.tube(
+            GOLD,
+            [(k * 0.18, my + 0.08, mz + 0.18), (k * 0.34, my + 0.06, mz + 0.28), (k * 0.44, my + 0.03, mz + 0.34)],
+            [0.040, 0.052, 0.012],
+            7,
+        )
+    rod(CHRYS_IVORY, (0, my + 0.19, mz + 0.08), (0, my + 0.22, mz - 0.02), 0.024, 0.030, 8)
+    g.ell(CREST_HAIR, (0, my + 0.195, mz - 0.09), (0.056, 0.018, 0.018), 8)
+    for j in range(10):
+        a = tau * j / 10
+        g.tube(
+            GOLD,
+            [
+                (0.24 * cos(a), my + 0.08, mz + 0.27 * sin(a)),
+                (0.35 * cos(a + 0.2), my + 0.11, mz + 0.38 * sin(a + 0.2)),
+                (0.41 * cos(a + 0.35), my + 0.09, mz + 0.43 * sin(a + 0.35)),
+            ],
+            [0.030, 0.024, 0.012],
+            6,
+        )
+
+    # ── 6. High-resolution Classical chryselephantine neck, face & cascading wavy hair ──
+    # Graceful neck with subtle sternocleidomastoid tendons & throat hollow.
     g.loft(
-        IVORY,
+        CHRYS_IVORY,
         [
-            ring(-2.96, 1.06, z, r)
-            for z, r in [
-                (1.04, 0.37),
-                (1.21, 0.37),
-                (1.33, 0.256),
-                (6.23, 0.185),
-                (6.44, 0.332),
-                (6.5, 0.332),
-            ]
+            ring(0, 0.02, 8.20, 0.44, 0.38, 36),
+            ring(0, 0.01, 8.50, 0.39, 0.35, 36),
+            ring(0, 0.02, 8.85, 0.37, 0.34, 36),
+            ring(0, 0.04, 9.10, 0.41, 0.38, 36),
         ],
     )
+    # Sculpted Classical Greek head (64 radial × 18 latitude rings with real facial planes!).
+    head_rows = []
+    n_hd = 64
+    head_levels = [
+        (8.62, 0.32, 0.14, 0.15),   # Chin tip
+        (8.72, 0.21, 0.30, 0.31),   # Lower jaw / chin base
+        (8.86, 0.14, 0.43, 0.44),   # Mouth plane
+        (9.02, 0.11, 0.51, 0.51),   # Upper lip / philtrum
+        (9.16, 0.09, 0.56, 0.56),   # Cheek / nose base
+        (9.32, 0.06, 0.59, 0.60),   # Cheekbones / eyes
+        (9.46, 0.05, 0.60, 0.61),   # Brow arch
+        (9.64, 0.03, 0.61, 0.63),   # Forehead
+        (9.84, 0.01, 0.60, 0.65),   # Cranium
+        (10.06, -0.01, 0.52, 0.58), # Crown
+        (10.22, -0.02, 0.32, 0.38), # Top
+    ]
+    for z, cy, rx, ry in head_levels:
+        row = []
+        eye_band = max(0.0, 1.0 - ((z - 9.31) / 0.12) ** 2)
+        brow_band = max(0.0, 1.0 - ((z - 9.48) / 0.09) ** 2)
+        cheek_band = max(0.0, 1.0 - ((z - 9.14) / 0.18) ** 2)
+        mouth_band = max(0.0, 1.0 - ((z - 8.92) / 0.09) ** 2)
+        nose_band = max(0.0, 1.0 - ((z - 9.24) / 0.21) ** 2) * (1.0 if z <= 9.48 else 0.0)
+        for i in range(n_hd):
+            a = tau * i / n_hd
+            ca, sa = cos(a), sin(a)
+            front = max(0.0, sa)
+            # Nose bridge: straight crisp Greek Classical profile!
+            nose = 0.115 * nose_band * (max(0.0, cos(a - pi * 0.5)) ** 14.0) * (1.15 - 0.55 * max(0.0, (z - 9.08) / 0.40))
+            # Soft cheekbones, brow arch, subtle eye sockets & gentle mouth fullness.
+            socket = -0.058 * eye_band * (max(0.0, cos(a - 1.18)) ** 10.0 + max(0.0, cos(a - 1.96)) ** 10.0)
+            brow = 0.042 * brow_band * (max(0.0, cos(a - 1.16)) ** 5.0 + max(0.0, cos(a - 1.98)) ** 5.0)
+            cheek = 0.036 * cheek_band * (max(0.0, cos(a - 0.92)) ** 4.0 + max(0.0, cos(a - 2.22)) ** 4.0)
+            lips = 0.038 * mouth_band * (max(0.0, cos(a - pi * 0.5)) ** 9.0)
+            chin_d = 0.022 * max(0.0, 1.0 - ((z - 8.68) / 0.10) ** 2) * (front ** 4.0)
+            r_off = nose + socket + brow + cheek + lips + chin_d
+            row.append(((rx + r_off * 0.35) * ca, cy + (ry + r_off) * sa, z))
+        head_rows.append(row)
+    g.loft(CHRYS_IVORY, head_rows)
+    # Sculpted Classical eyelids, ivory sclera & inlaid obsidian irises seated cleanly ON the face surface!
+    for k in (-1, 1):
+        ex, ey, ez = k * 0.215, 0.632, 9.318
+        g.ell(IVORY, (ex, ey, ez), (0.112, 0.046, 0.052), 14)
+        g.ell(OBSIDIAN, (ex * 0.97, ey + 0.042, ez), (0.050, 0.024, 0.046), 12)
+        g.ell(GOLD, (ex * 0.97, ey + 0.056, ez + 0.010), (0.014, 0.012, 0.014), 6)
+        # Upper & lower carved Classical eyelids framing the almond eyes cleanly
+        g.tube(
+            BRONZE,
+            [(ex - 0.115 * k, ey - 0.005, ez - 0.004), (ex, ey + 0.052, ez + 0.054), (ex + 0.115 * k, ey - 0.005, ez - 0.008)],
+            [0.014, 0.022, 0.012],
+            8,
+        )
+        g.tube(
+            CHRYS_IVORY,
+            [(ex - 0.105 * k, ey - 0.004, ez - 0.004), (ex, ey + 0.048, ez - 0.046), (ex + 0.105 * k, ey - 0.002, ez - 0.008)],
+            [0.012, 0.018, 0.010],
+            7,
+        )
+        # Graceful arched brows projected clearly above the eye sockets
+        g.tube(
+            BRONZE,
+            [(k * 0.068, 0.706, 9.455), (k * 0.230, 0.692, 9.505), (k * 0.415, 0.562, 9.442)],
+            [0.018, 0.024, 0.012],
+            8,
+        )
+    # Sculpted prominent straight Greek Classical nose bridge & delicate nostril wings!
+    g.loft(
+        CHRYS_IVORY,
+        [
+            [(-0.088, 0.610, 9.08), (0.0, 0.745, 9.09), (0.088, 0.610, 9.08), (0.0, 0.580, 9.08)],
+            [(-0.068, 0.625, 9.18), (0.0, 0.748, 9.18), (0.068, 0.625, 9.18), (0.0, 0.590, 9.18)],
+            [(-0.052, 0.640, 9.34), (0.0, 0.736, 9.34), (0.052, 0.640, 9.34), (0.0, 0.600, 9.34)],
+            [(-0.046, 0.642, 9.48), (0.0, 0.715, 9.48), (0.046, 0.642, 9.48), (0.0, 0.602, 9.48)],
+        ],
+        smooth=True,
+    )
+    for k in (-1, 1):
+        g.ell(CHRYS_IVORY, (k * 0.064, 0.660, 9.095), (0.036, 0.042, 0.030), 8)
+    # Expressive bow-shaped softly parted Classical lips projected cleanly outside the jaw surface.
+    g.tube(
+        CREST_HAIR,
+        [(-0.145, 0.580, 8.912), (-0.055, 0.652, 8.948), (0.0, 0.662, 8.936), (0.055, 0.652, 8.948), (0.145, 0.580, 8.912)],
+        [0.010, 0.028, 0.022, 0.028, 0.010],
+        8,
+    )
+    g.tube(
+        CREST_HAIR,
+        [(-0.125, 0.576, 8.888), (0.0, 0.648, 8.864), (0.125, 0.576, 8.888)],
+        [0.008, 0.030, 0.008],
+        8,
+    )
+
+    # Flowing waved bronze-gold temple hair & 4 articulated S-curl locks cascading over each shoulder.
+    for k in (-1, 1):
+        for j in range(4):
+            pts = []
+            for s in range(18):
+                t = s / 17.0
+                px = k * (0.48 + 0.095 * j + 0.14 * sin(t * pi * 0.85) + 0.055 * sin(s * 1.15 + j * 0.8))
+                py = 0.22 - 0.12 * j + 0.56 * (t ** 1.1) + 0.04 * cos(s * 1.15)
+                pz = 9.72 - 2.15 * t
+                pr = 0.102 * (1.0 - 0.45 * t) + 0.016 * sin(s * 1.8)
+                pts.append((px, py, pz, pr))
+            g.tube(BRONZE, [p[:3] for p in pts], [p[3] for p in pts], 9)
+        # Temple waves curving smoothly under the raised cheekpiece.
+        scord(
+            BRONZE,
+            [(k * 0.16, 0.61, 9.64, 0.058), (k * 0.36, 0.56, 9.56, 0.072), (k * 0.55, 0.36, 9.42, 0.078), (k * 0.59, 0.12, 9.20, 0.068)],
+            8,
+        )
+
+    # ── 7. Authentic Attic Triple-Crested Helmet (Sphinx + two Pegasoi + raised cheekpieces!) ──
     g.loft(
         GOLD,
         [
-            ring(-2.96, 1.06, z, r)
-            for z, r in [
-                (6.771, 0.386),
-                (7.08, 0.282),
-                (7.63, 0.194),
-                (7.8, 0.134),
-                (8.135, 0.219),
-                (8.287, 0.072),
-            ]
+            ring(0, -0.02, 9.64, 0.68, 0.72, 48),
+            ring(0, -0.02, 9.78, 0.73, 0.78, 48),
+            ring(0, -0.02, 9.94, 0.70, 0.75, 48),
+            ring(0, -0.02, 10.24, 0.62, 0.68, 48),
+            ring(0, -0.02, 10.48, 0.40, 0.48, 48),
+            ring(0, -0.02, 10.58, 0.18, 0.26, 48),
         ],
     )
-    g.ell(IVORY, (-2.92, 1.077, 8.416), (0.139, 0.128, 0.176))
-    g.ell(GOLD, (-2.967, 1.034, 8.517), (0.145, 0.14, 0.116))
+    # Ornate frontal diadem/visor studded with tiny sculpted protome bosses across the brow.
+    visor = [
+        (0.71 * cos(a), 0.76 * sin(a) + 0.02, 9.71 + 0.11 * sin(a) ** 2, 0.062)
+        for a in [0.10 + (pi - 0.20) * j / 24 for j in range(25)]
+    ]
+    g.tube(GOLD, [p[:3] for p in visor], [p[3] for p in visor], 9)
+    for j in range(9):
+        a = 0.28 + (pi - 0.56) * j / 8
+        g.ell(GOLD, (0.76 * cos(a), 0.81 * sin(a) + 0.03, 9.78 + 0.10 * sin(a) ** 2), (0.055, 0.065, 0.072), 8)
+    # Iconic raised sculpted cheekpieces (paragnathides) curving upward beside the temples.
     for k in (-1, 1):
+        g.ell(GOLD, (k * 0.635, 0.22, 10.02), (0.125, 0.36, 0.46), 16)
+        g.ell(BRONZE, (k * 0.67, 0.24, 10.00), (0.085, 0.24, 0.32), 12)
         g.tube(
-            IVORY,
-            [
-                (-2.986, 1.06 + k * 0.168, 8.145),
-                (-2.77, 1.06 + k * 0.242, 7.914),
-                (-2.55, 1.06 + k * 0.19, 8.13),
-            ],
-            [0.061, 0.052, 0.039],
+            GOLD,
+            [(k * 0.62, 0.52, 9.76), (k * 0.69, 0.40, 10.18), (k * 0.66, 0.06, 10.42), (k * 0.58, -0.14, 10.08)],
+            [0.045, 0.042, 0.036, 0.038],
+            7,
         )
-        for j in range(9):
-            g.tube(
+
+    def helmet_crest(cx, cz_base, crest_h, width, is_sphinx):
+        # Sculpted guardian creature base (central couchant winged Sphinx or flanking rearing Pegasoi).
+        if is_sphinx:
+            scord(GOLD, [(cx, -0.22, cz_base + 0.14, 0.14), (cx, 0.06, cz_base + 0.20, 0.16), (cx, 0.28, cz_base + 0.34, 0.13)], 10)
+            g.ell(GOLD, (cx, 0.34, cz_base + 0.46), (0.11, 0.12, 0.13), 10)
+        else:
+            scord(GOLD, [(cx, -0.16, cz_base + 0.10, 0.10), (cx, 0.06, cz_base + 0.22, 0.12), (cx, 0.24, cz_base + 0.40, 0.085)], 9)
+            g.ell(GOLD, (cx, 0.32, cz_base + 0.43), (0.075, 0.12, 0.078), 9)
+        for s in (-1, 1):
+            scord(
+                GOLD,
+                [(cx + s * 0.10, 0.05, cz_base + 0.22, 0.058), (cx + s * 0.22, -0.06, cz_base + 0.42, 0.048), (cx + s * 0.24, -0.24, cz_base + 0.62, 0.024)],
+                7,
+            )
+        # Sweeping arched crest spine & dense curved horsehair plume fan tapering down the nape.
+        spine = []
+        for j in range(18):
+            t = j / 17.0
+            sy = 0.42 - 1.38 * t
+            sz = cz_base + crest_h * (0.48 + 0.36 * sin(pi * t ** 0.72) - 0.56 * t * t)
+            spine.append((cx, sy, sz, width * (1.0 - 0.52 * t)))
+        g.tube(GOLD, [p[:3] for p in spine], [p[3] for p in spine], 10)
+        for j in range(28):
+            t = j / 27.0
+            sy = 0.42 - 1.36 * t
+            sz = cz_base + crest_h * (0.48 + 0.36 * sin(pi * t ** 0.72) - 0.56 * t * t)
+            tip_y = sy + 0.24 - 0.56 * t
+            tip_z = sz + 0.38 * (1.0 - 0.25 * t)
+            rod(CREST_HAIR, (cx, sy, sz), (cx, tip_y, tip_z), width * 0.44, width * 0.72, 7)
+
+    helmet_crest(0.0, 10.42, 1.44, 0.145, True)
+    helmet_crest(-0.56, 10.22, 1.12, 0.108, False)
+    helmet_crest(0.56, 10.22, 1.12, 0.108, False)
+
+    # ── 8. Anatomical arms, sculpted hands, fluted Ionic support column & gilded Nike ──
+    for k in (-1, 1):
+        g.ell(GOLD, (k * 1.28, 0.02, 7.66), (0.42, 0.60, 0.52), 18)
+    # Right arm extending gracefully to support Nike on the fluted Ionic column.
+    scord(
+        CHRYS_IVORY,
+        [
+            (-1.32, 0.04, 7.72, 0.34),
+            (-1.60, 0.14, 7.10, 0.31),
+            (-1.86, 0.32, 6.42, 0.255),
+            (-2.14, 0.64, 6.26, 0.245),
+            (-2.54, 0.94, 6.44, 0.195),
+            (-2.82, 1.08, 6.60, 0.160),
+        ],
+        18,
+    )
+    # Sculpted open right palm + five fingers cradling Nike's feet.
+    g.ell(CHRYS_IVORY, (-2.96, 1.08, 6.64), (0.30, 0.23, 0.11), 16)
+    for fi in range(5):
+        fa = -0.35 + fi * 0.22
+        rod(CHRYS_IVORY, (-3.12, 1.08 + (fi - 2) * 0.075, 6.63), (-3.34, 1.12 + (fi - 2) * 0.095 + 0.04 * sin(fa), 6.68), 0.042, 0.028, 7)
+
+    # Crisp Pentelic marble fluted Ionic column supporting Nike's palm (Varvakeion feature!).
+    cx_col, cy_col = -2.96, 1.06
+    # Square plinth + Attic-Ionic base (lower torus, scotia, upper torus).
+    g.box(IVORY, (cx_col, cy_col, 1.13), (0.94, 0.94, 0.18), 0.016)
+    profile(
+        g,
+        IVORY,
+        cx_col,
+        cy_col,
+        [
+            (1.22, 0.44),
+            (1.26, 0.455),
+            (1.31, 0.44),
+            (1.34, 0.36),
+            (1.40, 0.31),
+            (1.46, 0.35),
+            (1.49, 0.385),
+            (1.54, 0.385),
+            (1.57, 0.315),
+            (1.62, 0.265),
+        ],
+        40,
+    )
+    # 20-fluted entasis-tapered Ionic marble shaft (1.62..6.08).
+    n_ifl = 60
+    icol_rows = []
+    for k in range(10):
+        t = k / 9.0
+        zz = 1.62 + t * 4.46
+        rr = 0.258 * (1.0 - 0.165 * t + 0.022 * sin(pi * t))
+        row = []
+        for j in range(n_ifl):
+            a = tau * j / n_ifl
+            f = 2.0 * (j % 3) / 3.0 - 1.0
+            fg = 1.0 - 0.055 * (1.0 - f * f)
+            row.append((cx_col + rr * fg * cos(a), cy_col + rr * fg * sin(a), zz))
+        icol_rows.append(row)
+    g.loft(IVORY, icol_rows, smooth=False)
+    # Crisp echinus + astragal + double-volute Ionic capital & abacus supporting Athena's hand.
+    profile(g, IVORY, cx_col, cy_col, [(6.08, 0.225), (6.12, 0.255), (6.17, 0.245), (6.24, 0.305), (6.30, 0.31)], 36)
+    g.box(IVORY, (cx_col, cy_col, 6.33), (0.64, 0.56, 0.16), 0.022)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            vpts = []
+            for j in range(33):
+                ang = j * pi / 8.0
+                vr = 0.145 * (1.0 - 0.024 * j)
+                vpts.append((cx_col + sx * (0.28 + vr * cos(ang)), cy_col + sy * 0.285, 6.29 + vr * sin(ang)))
+            g.tube(IVORY, vpts, [0.028] * len(vpts), 7)
+    g.box(IVORY, (cx_col, cy_col, 6.48), (0.72, 0.64, 0.09), 0.015)
+
+    # Refined gilded Nike hovering gracefully above Athena's right palm.
+    nx, ny, nz = -2.96, 1.08, 6.72
+    nike_rows = []
+    for k in range(10):
+        t = k / 9.0
+        zz = nz + t * 1.48
+        w = 0.42 * (1.0 - 0.56 * sin(pi * min(1.0, t * 0.88))) + (0.08 if t > 0.72 else 0.0)
+        d = 0.31 * (1.0 - 0.50 * sin(pi * min(1.0, t * 0.88)))
+        ox = nx - 0.08 * (1.0 - t)
+        oy = ny - 0.10 * (1.0 - t)
+        row = []
+        for j in range(48):
+            a = tau * j / 48
+            fl = 1.0 + 0.11 * (1.0 - 0.45 * t) * cos(14 * a - 1.4 * t)
+            row.append((ox + w * fl * cos(a), oy + d * fl * sin(a), zz))
+        nike_rows.append(row)
+    g.loft(GOLD, nike_rows)
+    g.ell(CHRYS_IVORY, (nx + 0.04, ny + 0.03, nz + 1.66), (0.125, 0.118, 0.155), 14)
+    g.ell(GOLD, (nx - 0.01, ny - 0.03, nz + 1.74), (0.132, 0.128, 0.112), 12)
+    g.ell(GOLD, (nx - 0.02, ny - 0.14, nz + 1.76), (0.068, 0.072, 0.068), 9)
+    # Raised ivory arms offering a delicate gilded laurel victory wreath toward Athena!
+    for k in (-1, 1):
+        scord(
+            CHRYS_IVORY,
+            [(nx + 0.12, ny + k * 0.15, nz + 1.42, 0.048), (nx + 0.36, ny + k * 0.22, nz + 1.24, 0.038), (nx + 0.56, ny + k * 0.14, nz + 1.40, 0.028)],
+            8,
+        )
+    wreath_pts = [(nx + 0.59, ny + 0.16 * cos(i * tau / 20), nz + 1.44 + 0.16 * sin(i * tau / 20)) for i in range(21)]
+    g.tube(GOLD, wreath_pts, [0.026] * 21, 7)
+    # Two-tier layered arched feathered wings in burnished gold (primary + secondary coverts!).
+    for k in (-1, 1):
+        for j in range(11):
+            u = j / 10.0
+            scord(
                 GOLD,
                 [
-                    (-3, 1 + k * 0.116, 8.101),
-                    (-3.23, 1 + k * 0.242, 8.197 - 0.045 * j),
-                    (-3.58 - j * 0.027, 1 + k * (0.52 - 0.036 * j), 8.85 - 0.144 * j),
+                    (nx - 0.08, ny + k * 0.12, nz + 1.38, 0.068),
+                    (nx - 0.36 - 0.14 * u, ny + k * (0.28 + 0.16 * (1.0 - u)), nz + 1.74 - 0.22 * u, 0.056),
+                    (nx - 0.72 - 0.12 * u, ny + k * (0.44 - 0.08 * u), nz + 2.28 - 0.44 * u, 0.016),
                 ],
-                [0.095, 0.071, 0.018],
+                7,
+            )
+        for j in range(7):
+            u = j / 6.0
+            scord(
+                BRONZE,
+                [
+                    (nx - 0.06, ny + k * 0.11, nz + 1.36, 0.055),
+                    (nx - 0.28 - 0.08 * u, ny + k * (0.22 + 0.12 * (1.0 - u)), nz + 1.56 - 0.18 * u, 0.044),
+                    (nx - 0.46 - 0.06 * u, ny + k * (0.30 - 0.04 * u), nz + 1.82 - 0.26 * u, 0.018),
+                ],
                 7,
             )
 
-    g.tube(
-        IVORY,
+    # Left arm resting gracefully on the rim of the tilted Amazonomachy shield.
+    scord(
+        CHRYS_IVORY,
         [
-            (1.384, 0.023, 7.78),
-            (1.727, 0.1, 7.037),
-            (1.99, 0.27, 6.338),
-            (2.238, 0.623, 5.905),
-            (2.545, 0.823, 5.168),
+            (1.32, 0.03, 7.72, 0.34),
+            (1.66, 0.12, 6.98, 0.31),
+            (1.94, 0.32, 6.26, 0.25),
+            (2.22, 0.62, 5.76, 0.24),
+            (2.48, 0.84, 5.14, 0.17),
         ],
-        [0.357, 0.34, 0.264, 0.274, 0.164],
         18,
     )
-    g.ell(IVORY, (2.558, 0.846, 5.088), (0.223, 0.309, 0.176))
-    rod(BRONZE, (1.945, -0.719, 1.04), (2.398, -0.53, 10.009), 0.064)
-    rod(GOLD, (2.398, -0.53, 10.009), (2.457, -0.507, 11.083), 0.144, 0.009)
-    g.tube(
-        BRONZE,
-        [
-            (1.23 + 0.434 * cos(i * 0.256), 0.247 + 0.457 * sin(i * 0.256), 1.26 + i * 0.036)
-            for i in range(77)
-        ],
-        [0.202] * 77,
-        14,
-    )
-    g.ell(GOLD, (1.607, 0.463, 4.026), (0.24, 0.329, 0.179))
+    g.ell(CHRYS_IVORY, (2.52, 0.88, 5.04), (0.22, 0.28, 0.14), 14)
+    for fi in range(4):
+        rod(CHRYS_IVORY, (2.42 + fi * 0.085, 0.96, 4.98), (2.46 + fi * 0.095, 1.05, 4.78), 0.040, 0.026, 7)
 
-    # Tilt the convex shield to reveal part of the guardian snake.
-    def point(a, r, d):
+    # Tall bronze Attic spear with leaf-shaped gilded spearhead resting near her left shoulder.
+    rod(BRONZE, (1.88, -0.68, 1.05), (2.34, -0.46, 10.12), 0.056, 0.052, 10)
+    g.loft(
+        GOLD,
+        [
+            ring(2.345, -0.456, 10.12, 0.065, 0.045, 16),
+            ring(2.358, -0.448, 10.38, 0.175, 0.058, 16),
+            ring(2.374, -0.438, 10.74, 0.115, 0.042, 16),
+            ring(2.392, -0.426, 11.12, 0.014, 0.012, 16),
+        ],
+    )
+
+    # ── 9. REAL coiled spiral guardian serpent Erichthonios (NO sausages!) ──
+    # Nestled organically on the pedestal behind/inside the tilted concave shield, rising in S-arch.
+    coil_pts = []
+    n_coil = 108
+    for i in range(n_coil):
+        t = i / (n_coil - 1.0)
+        if t < 0.72:
+            u = t / 0.72
+            ang = 0.35 + u * tau * 3.15
+            rad = 0.48 * (1.0 - 0.34 * u)
+            sx = 1.78 + rad * cos(ang)
+            sy = 0.42 + rad * 0.78 * sin(ang)
+            sz = 1.24 + u * 2.02
+            sr = 0.195 * (1.0 - 0.24 * u) * (1.0 + 0.04 * sin(i * 1.9))
+        else:
+            u = (t - 0.72) / 0.28
+            # Smooth S-curved rising neck emerging proudly past the concave shield rim!
+            sx = 1.92 - 0.32 * sin(u * pi * 0.90) + 0.04 * u
+            sy = 0.68 + 0.44 * sin(u * pi * 0.65) + 0.30 * u
+            sz = 3.26 + u * 1.48
+            sr = 0.155 * (1.0 - 0.20 * u)
+        coil_pts.append((sx, sy, sz, sr))
+    g.tube(SERPENT, [p[:3] for p in coil_pts], [p[3] for p in coil_pts], 16)
+    # Subtle gilded dorsal scale ridge & ventral rings along the visible coiled body!
+    for i in range(2, n_coil - 2, 3):
+        px, py, pz, pr = coil_pts[i]
+        g.ell(GOLD, (px, py + pr * 0.36, pz + pr * 0.72), (pr * 0.32, pr * 0.28, pr * 0.24), 7)
+    # Sculpted diamond serpent head, supraorbital brow ridges, open jaw, forked tongue & gilded eyes.
+    hx, hy, hz, _ = coil_pts[-1]
+    g.ell(SERPENT, (hx + 0.06, hy + 0.12, hz + 0.04), (0.20, 0.29, 0.14), 14)
+    g.ell(SERPENT, (hx + 0.08, hy + 0.16, hz - 0.10), (0.15, 0.22, 0.07), 12)
+    for k in (-1, 1):
+        g.ell(GOLD, (hx + 0.06 + k * 0.145, hy + 0.18, hz + 0.08), (0.044, 0.048, 0.042), 9)
+        g.ell(OBSIDIAN, (hx + 0.06 + k * 0.175, hy + 0.20, hz + 0.08), (0.018, 0.022, 0.028), 7)
+        # Raised brow horn-ridge
+        rod(GOLD, (hx + 0.04 + k * 0.10, hy + 0.08, hz + 0.15), (hx + 0.08 + k * 0.14, hy + 0.24, hz + 0.12), 0.024, 0.016, 6)
+    # Tiny crimson forked tongue darting gracefully forward.
+    rod(CREST_HAIR, (hx + 0.08, hy + 0.32, hz - 0.03), (hx + 0.12, hy + 0.50, hz - 0.04), 0.018, 0.010, 6)
+    rod(CREST_HAIR, (hx + 0.12, hy + 0.50, hz - 0.04), (hx + 0.06, hy + 0.62, hz - 0.06), 0.010, 0.004, 5)
+    rod(CREST_HAIR, (hx + 0.12, hy + 0.50, hz - 0.04), (hx + 0.18, hy + 0.62, hz - 0.06), 0.010, 0.004, 5)
+
+    # ── 10. Convex tilted Amazonomachy shield revealing the coiled guardian serpent inside ──
+    def spoint(a, r, d):
         u = r * cos(a)
-        return (2.572 + 0.51 * u + 0.86 * d, 0.855 - 0.86 * u + 0.51 * d, 3.022 + r * sin(a))
+        return (2.56 + 0.50 * u + 0.866 * d, 0.86 - 0.866 * u + 0.50 * d, 3.04 + r * sin(a))
 
     g.loft(
         BRONZE,
         [
-            [point(i * tau / 80, r, d) for i in range(80)]
+            [spoint(i * tau / 84, r, d) for i in range(84)]
             for r, d in [
-                (0.066, 0.45),
-                (0.77, 0.393),
-                (1.58, 0.201),
-                (1.94, 0.122),
-                (1.98, 0),
-                (1.87, -0.036),
-                (0.77, 0.299),
-                (0.064, 0.385),
+                (0.06, 0.48),
+                (0.68, 0.42),
+                (1.26, 0.29),
+                (1.68, 0.18),
+                (1.94, 0.11),
+                (1.99, 0.0),
+                (1.88, -0.045),
+                (1.26, 0.19),
+                (0.68, 0.32),
+                (0.06, 0.41),
             ]
         ],
     )
-    for r, d, w in [(1.927, 0.113, 0.067), (1.66, 0.202, 0.03), (0.58, 0.431, 0.051)]:
-        g.tube(GOLD, [point(j * tau / 80, r, d) for j in range(81)], [w] * 81)
-    for j in range(36):
-        a = tau * j / 36
-        g.ell(GOLD, point(a, 1.771, 0.164), (0.061, 0.061, 0.061), 8)
-        g.tube(
-            GOLD,
-            [point(a + 0.17 * t, 0.65 + 0.871 * t, 0.445 - 0.19 * t) for t in (0, 0.5, 1)],
-            [0.018, 0.073, 0.009],
-            7,
-        )
-    g.ell(GOLD, point(0, 0, 0.441), (0.312, 0.316, 0.428))
+    # Crisp concentric gilded rims + inner beaded Amazonomachy border rings.
+    for r, d, w in [(1.93, 0.105, 0.062), (1.72, 0.175, 0.032), (0.86, 0.39, 0.028), (0.50, 0.45, 0.044)]:
+        g.tube(GOLD, [spoint(j * tau / 84, r, d) for j in range(85)], [w] * 85, 8)
+    # Beaded outer rim studs.
+    for j in range(42):
+        g.ell(GOLD, spoint(tau * j / 42, 1.82, 0.145), (0.044, 0.044, 0.044), 7)
+    # 16 sculpted miniature high-relief Amazonomachy warrior silhouettes in the shield frieze ring!
+    for j in range(16):
+        a = tau * j / 16.0
+        ca, sa = cos(a), sin(a)
+        p_mid = spoint(a, 1.28, 0.305)
+        p_hi = spoint(a + 0.06, 1.48, 0.255)
+        p_lo = spoint(a - 0.06, 1.06, 0.365)
+        g.ell(GOLD, p_mid, (0.10, 0.09, 0.12), 8)
+        g.tube(GOLD, [p_lo, p_mid, p_hi], [0.048, 0.062, 0.038], 6)
+        g.ell(GOLD, spoint(a + 0.14, 1.32, 0.30), (0.075, 0.075, 0.075), 7)
+    # Central Medusa Gorgoneion boss on shield exterior.
+    g.ell(GOLD, spoint(0, 0, 0.46), (0.34, 0.34, 0.38), 18)
+    g.ell(CHRYS_IVORY, spoint(0, 0, 0.56), (0.20, 0.20, 0.24), 14)
+    for j in range(8):
+        g.ell(BRONZE, spoint(tau * j / 8, 0.32, 0.48), (0.055, 0.055, 0.055), 7)
 
 
 def triglyph(g, x, z):
@@ -1508,21 +2203,26 @@ def entablature():
                     metope(relief, i, side)
                     relief.emit(SCULPT, f"Μετόπη · {side} {i + 1:02d}")
                     count += 1
-                elif end and rng.random() < 0.82:
-                    # Worn relief contours surviving above the architrave.
-                    for j in range(rng.randint(2, 5)):
-                        u = mid + rng.uniform(-0.29, 0.29)
-                        t = level + rng.uniform(0.19, 0.69)
-                        g.tube(
-                            stone(),
-                            [
-                                (u - 0.13, 0.757, t - 0.105),
-                                (u + 0.075, 0.754, t + 0.128),
-                                (u - 0.069, 0.752, t + 0.36),
-                            ],
-                            [0.082, 0.147, 0.063],
-                            6,
-                        )
+                elif end and rng.random() < 0.88:
+                    # Weathered ancient metope high-relief scars fused organically into the marble panel.
+                    g.box(SHADE, (mid, 0.724, level + 0.036), (pitch - 0.88, 0.052, 0.064), 0.018)
+                    sgn = 1 if (i % 2 == 0) else -1
+                    slab_pts = [
+                        (mid - 0.42, 0.722, level + 0.05),
+                        (mid - 0.34 + 0.06 * sgn, 0.730, level + 0.44),
+                        (mid - 0.15, 0.736, level + 0.66),
+                        (mid + 0.12, 0.734, level + 0.60),
+                        (mid + 0.36, 0.728, level + 0.38),
+                        (mid + 0.42, 0.722, level + 0.05),
+                    ]
+                    g.loft(stone(), [slab_pts, [(px, py + 0.026, pz) for px, py, pz in slab_pts]], smooth=True)
+                    # Soft eroded rounded torso/shield/thigh swellings — NO sharp rectangular corners.
+                    g.ell(stone(), (mid - 0.14 * sgn, 0.736, level + 0.44), (0.20, 0.042, 0.14), 11)
+                    g.ell(stone(), (mid + 0.17 * sgn, 0.736, level + 0.52), (0.14, 0.038, 0.16), 10)
+                    g.ell(stone(), (mid - 0.20 * sgn, 0.732, level + 0.22), (0.095, 0.034, 0.16), 8)
+                    g.ell(stone(), (mid + 0.15 * sgn, 0.732, level + 0.26), (0.11, 0.034, 0.18), 8)
+                    if rng.random() < 0.60:
+                        g.ell(stone(), (mid - 0.03 * sgn, 0.736, level + 0.70), (0.11, 0.034, 0.12), 8)
             # Courses above the frieze break up on both long sides.
             keep = (
                 end
@@ -1551,27 +2251,52 @@ def entablature():
         assert count == 92
 
 
-def palmette(g, x, y, z, s):
-    g.box(IVORY, (x, y, z + 0.073 * s), (0.87 * s, 0.32 * s, 0.146 * s), 0.02 * s)
-    for d in (-1, 1):
-        arc = [
-            (x + d * s * (0.228 + 0.155 * cos(t)), y, z + s * (0.242 + 0.117 * sin(t)))
-            for t in [i * pi / 10 for i in range(-10, 11)]
-        ]
-        g.tube(IVORY, arc, [0.047 * s] * len(arc), 7)
-    for i in range(-5, 6):
-        a = i * 0.233
-        w = 0.626 + 0.264 * cos(a)
-        path = [
-            (
-                x + s * (sin(a) * t * w + 0.068 * sin(2 * a) * t * t),
-                y + s * 0.088 * t * t,
-                z + s * (0.217 + w * cos(a) * t),
-            )
-            for t in (0, 0.36, 0.69, 0.89, 1)
-        ]
-        g.tube(IVORY, path, [s * r for r in (0.026, 0.058, 0.073, 0.062, 0.008)], 7)
-    g.ell(GOLD, (x, y + 0.061 * s, z + 0.236 * s), (0.151 * s, 0.055 * s, 0.182 * s), 10)
+def palmette(g, x, y, z, s, akroterion=False):
+    """Cupped classical lotus-palmette antefix or Korres-style tiered floral akroterion."""
+    g.box(IVORY, (x, y, z + 0.068 * s), (0.86 * s, 0.30 * s, 0.136 * s), 0.02 * s)
+    if akroterion:
+        # Tiered acanthus calyx pedestal & wide twin S-scroll volutes echoing Korres's reconstruction.
+        g.box(IVORY, (x, y, z + 0.18 * s), (0.64 * s, 0.26 * s, 0.14 * s), 0.022 * s)
+        for d in (-1, 1):
+            # Lower curling acanthus fronds
+            for af in (0.0, 0.32):
+                fr = _smooth_pts([
+                    (x + d * 0.10 * s, y + 0.04 * s, z + (0.14 + af * 0.25) * s, 0.065 * s),
+                    (x + d * (0.42 + af * 0.35) * s, y + 0.08 * s, z + (0.28 + af * 0.28) * s, 0.058 * s),
+                    (x + d * (0.68 + af * 0.42) * s, y + 0.04 * s, z + (0.20 + af * 0.35) * s, 0.020 * s),
+                ], 3)
+                g.tube(IVORY, [p[:3] for p in fr], [p[3] for p in fr], 8)
+            # Tight spiral double-scroll volutes supporting the central palmette crown.
+            vpts = []
+            for j in range(28):
+                ang = j * pi / 7.0
+                vr = (0.22 - 0.0062 * j) * s
+                vpts.append((x + d * (0.30 * s + vr * cos(ang)), y + 0.05 * s, z + (0.38 * s + vr * sin(ang)), 0.036 * s))
+            g.tube(IVORY, [p[:3] for p in vpts], [p[3] for p in vpts], 8)
+        cz = z + 0.42 * s
+        n_petals = 11
+    else:
+        for d in (-1, 1):
+            arc = [
+                (x + d * s * (0.20 + 0.14 * cos(t)), y + 0.02 * s, z + s * (0.22 + 0.10 * sin(t)))
+                for t in [i * pi / 10 for i in range(-10, 11)]
+            ]
+            g.tube(IVORY, arc, [0.038 * s] * len(arc), 7)
+        cz = z + 0.20 * s
+        n_petals = 9
+    half = n_petals // 2
+    for i in range(-half, half + 1):
+        a = i * (0.215 if akroterion else 0.245)
+        w = (0.66 + 0.34 * cos(a)) if akroterion else (0.58 + 0.26 * cos(a))
+        path = _smooth_pts(
+            [
+                (x + s * sin(a) * t * w * 0.92, y + s * (0.04 + 0.07 * sin(pi * t)), cz + s * w * cos(a) * t, s * r)
+                for t, r in ((0.0, 0.024), (0.32, 0.054), (0.66, 0.062), (0.88, 0.040), (1.0, 0.007))
+            ],
+            2,
+        )
+        g.tube(IVORY, [p[:3] for p in path], [p[3] for p in path], 8)
+    g.ell(GOLD, (x, y + 0.065 * s, cz + 0.05 * s), (0.14 * s, 0.052 * s, 0.165 * s), 12)
 
 
 def incline(g, m, a, b, y, depth, za, zb, h, bvl=0.009):
@@ -1591,24 +2316,51 @@ def incline(g, m, a, b, y, depth, za, zb, h, bvl=0.009):
     g.loft(m, rings, smooth=False)
 
 
+def gable_cover(g, m, a, b, y, width, za, zb, h_base, h_peak):
+    """Pitched triangular-ridge Corinthian marble cover tile (kalypter) for crisp shadow lines."""
+    hw = width * 0.5
+    prof = [
+        (-hw, 0.0),
+        (-hw, h_base),
+        (0.0, h_peak),
+        (hw, h_base),
+        (hw, 0.0),
+    ]
+    g.loft(
+        m,
+        [[(a, y + dy, za + dz) for dy, dz in prof], [(b, y + dy, zb + dz) for dy, dz in prof]],
+        smooth=False,
+    )
+
+
 def lion(g, x, z):
-    g.ell(IVORY, (x, 1.614, z), (0.233, 0.195, 0.229))
-    for i in range(14):
-        a = tau * i / 14
-        g.ell(IVORY, (x + 0.212 * cos(a), 1.61, z + 0.219 * sin(a)), (0.074, 0.118, 0.107), 8)
+    g.ell(IVORY, (x, 1.615, z), (0.235, 0.195, 0.232), 14)
+    # Sculpted radial two-tier lion mane locks framing the muzzle.
+    for i in range(16):
+        a = tau * i / 16
+        g.tube(
+            IVORY,
+            [(x + 0.17 * cos(a), 1.62, z + 0.17 * sin(a)), (x + 0.255 * cos(a), 1.56, z + 0.26 * sin(a))],
+            [0.068, 0.022],
+            7,
+        )
     for k in (-1, 1):
-        g.ell(SHADE, (x + k * 0.079, 1.784, z + 0.053), (0.044, 0.022, 0.025))
-        g.ell(IVORY, (x + k * 0.064, 1.798, z - 0.048), (0.092, 0.092, 0.067))
-        g.ell(IVORY, (x + k * 0.159, 1.691, z + 0.182), (0.071, 0.069, 0.076))
-    g.ell(SHADE, (x, 1.885, z - 0.011), (0.045, 0.021, 0.023))
-    g.ell(IVORY, (x, 1.771, z - 0.169), (0.132, 0.119, 0.046))
-    g.ell(BRONZE, (x, 1.823, z - 0.123), (0.104, 0.062, 0.043))
+        g.ell(SHADE, (x + k * 0.078, 1.785, z + 0.056), (0.044, 0.020, 0.024), 8)
+        g.ell(IVORY, (x + k * 0.068, 1.798, z - 0.046), (0.088, 0.092, 0.064), 10)
+        g.ell(IVORY, (x + k * 0.158, 1.685, z + 0.184), (0.066, 0.064, 0.072), 9)
+    g.ell(SHADE, (x, 1.886, z - 0.008), (0.042, 0.020, 0.022), 8)
+    g.ell(IVORY, (x, 1.772, z - 0.172), (0.128, 0.118, 0.042), 10)
+    g.ell(BRONZE, (x, 1.825, z - 0.122), (0.098, 0.065, 0.046), 10)
 
 
 def pediments():
     for side in "WE":
         z = 13.743
         g = facade(side, 33.72, z)
+        # Continuous horizontal geison bedding step eliminating the shadow slot under the tympanum/gods.
+        g.box(stone(), (0, 0.36, -0.098), (31.48, 2.12, 0.196), 0.012)
+        if not RUIN:
+            g.box(RED, (0, 1.43, -0.042), (31.50, 0.055, 0.076), 0.006)
         # West tympanum, numbered from the north. Two recent infills read differently.
         points = [-15.276, -12.4, -9.41, -6.76, -4.09, -1.58, 0.82, 3.38, 6.22, 8.95, 11.67, 15.276]
 
@@ -1644,15 +2396,17 @@ def pediments():
         for sign in (-1, 1):
             for i in range(8):
                 if RUIN:
-                    keep = {-1: (4, 6, 7), 1: (5, 7)} if side == "W" else {-1: (4, 5, 6, 7), 1: (6, 7)}
+                    # Contiguous corner raking cornice blocks — NO stranded floating diving-board slabs!
+                    keep = {-1: (6, 7), 1: (6, 7)} if side == "W" else {-1: (5, 6, 7), 1: (6, 7)}
                     if i not in keep[sign]:
                         continue
                 a, b = sorted((sign * i * 1.989, sign * (i + 1) * 1.989))
-                if RUIN and i in (4, 5):
+                if RUIN and i == 6 and side == "W":
+                    # Gently step the innermost weathered West cornice slab flush on the tympanum coping.
                     if sign < 0:
-                        b -= 0.43
+                        b -= 0.24
                     else:
-                        a += 0.53
+                        a += 0.36
                 for dz, h, y, d, m in (
                     (-0.021, 0.322, 0.364, 2.148, stone()),
                     (0.301, 0.103, 1.062, 0.946, stone()),
@@ -1668,40 +2422,52 @@ def pediments():
                         x = a + (j + 0.5) * (b - a) / 12
                         g.ell(GOLD, (x, 1.592, pitch(x) + 0.463), (0.027, 0.016, 0.027), 7)
         if not RUIN:
-            palmette(g, 0, 0.727, 3.949, 2.47)
+            # Korres-inspired grand central floral palmette akroterion.
+            palmette(g, 0, 0.72, 3.92, 2.38, akroterion=True)
             for s in (-1, 1):
                 x = s * 15.316
                 g.box(IVORY, (x, 0.788, 0.767), (0.911, 0.858, 0.337), 0.038)
                 _Carving(g, x, 0.842, 0.927, 1.628, -s).figure(-0.062, "wave", "knot", True)
                 for k in (-1, 1):
-                    for j in range(8):
-                        g.tube(
-                            IVORY,
+                    for j in range(7):
+                        u = j / 6.0
+                        wp = _smooth_pts(
                             [
-                                (x, 0.76, 2.064),
-                                (x + k * 0.397, 0.613, 2.421 - 0.062 * j),
-                                (x + k * (0.57 + 0.059 * j), 0.537, 2.964 - 0.144 * j),
+                                (x, 0.76, 2.08, 0.095),
+                                (x + k * (0.36 + 0.06 * u), 0.62, 2.46 - 0.16 * u, 0.078),
+                                (x + k * (0.68 + 0.12 * u), 0.50, 2.94 - 0.42 * u, 0.016),
                             ],
-                            [0.108, 0.103, 0.014],
-                            8,
+                            2,
                         )
+                        g.tube(IVORY, [p[:3] for p in wp], [p[3] for p in wp], 8)
         else:
             if side == "W":
-                for x, s in ((-7.73, 0.98), (-6.53, 1.11)):
-                    g.ell(stone(), (x, 0.667, 0.249), (0.575, 0.285, 0.257))
-                    g.tube(
-                        IVORY,
-                        [(x - 0.325, 0.656, 0.22), (x - 0.024, 0.542, 0.546), (x + 0.21, 0.55, 0.842 * s)],
-                        [0.269, 0.311, 0.186],
-                        10,
-                    )
-                    for i in range(5):
+                # Weathered surviving marble torsos & folded drapery (Kekrops & daughter Pandrosos).
+                for idx_f, (fx, sc) in enumerate(((-7.78, 1.0), (-6.54, 1.12))):
+                    g.ell(stone(), (fx, 0.68, 0.14), (0.58 * sc, 0.30, 0.145), 14)
+                    g.ell(IVORY, (fx - 0.12, 0.63, 0.36 * sc), (0.30 * sc, 0.22, 0.28 * sc), 12)
+                    g.ell(IVORY, (fx + 0.18, 0.60, 0.58 * sc), (0.24 * sc, 0.20, 0.34 * sc), 12)
+                    if idx_f == 0:
+                        g.tube(
+                            IVORY,
+                            [(fx + 0.10, 0.58, 0.72), (fx + 0.22, 0.55, 0.96), (fx + 0.30, 0.54, 1.08)],
+                            [0.18, 0.14, 0.09],
+                            10,
+                        )
+                    else:
+                        g.tube(
+                            IVORY,
+                            [(fx - 0.32, 0.64, 0.24), (fx - 0.08, 0.58, 0.56), (fx + 0.22, 0.56, 0.90)],
+                            [0.22, 0.26, 0.16],
+                            10,
+                        )
+                    for i in range(6):
                         line(
                             g,
-                            stone(),
-                            (x - 0.411 + 0.091 * i, 0.911, 0.092),
-                            (x - 0.206 + 0.077 * i, 0.761, 0.541),
-                            0.04,
+                            SHADE,
+                            (fx - 0.40 + 0.10 * i, 0.87, 0.08),
+                            (fx - 0.22 + 0.085 * i, 0.75, 0.50 * sc),
+                            0.028,
                             6,
                         )
         g.emit(TOP, side + " · Τύμπανο")
@@ -1711,7 +2477,7 @@ def pediments():
 
 
 def roof():
-    # Each half of the roof is divided into pans and narrow joint covers.
+    # Deeply profiled Corinthian marble roof tiles: stepped pan tiles + sharp gable cover tiles.
     for side in "NS":
         g = facade(side, 14.405)
         for i in range(84):
@@ -1732,16 +2498,29 @@ def roof():
         for i in range(14):
             a = i * 15.826 / 14
             b = (i + 1) * 15.826 / 14
+            # Slight downward step overlap (0.048 m) across courses so raking sun reads crisp tile rows!
+            step = 0.048 * (1 if i % 2 else 0)
             incline(g, OAK, a, b, 0, 68.996, z(a) - 0.236, z(b) - 0.236, 0.258)
             for j in range(84):
                 t = (j - 41.5) * 0.824
-                incline(g, stone(), a + 0.004, b - 0.004, t, 0.818, z(a), z(b), 0.122)
-                incline(g, IVORY, a, b, t - 0.412, 0.153, z(a) + 0.108, z(b) + 0.108, 0.082)
+                incline(g, TILE_PAN, a + 0.004, b - 0.004, t, 0.808, z(a) - 0.02 + step * 0.25, z(b) + 0.025 + step * 0.25, 0.118)
+                gable_cover(g, IVORY, a, b, t - 0.412, 0.196, z(a) + 0.095, z(b) + 0.138, 0.072, 0.168)
         g.emit(TOP, side + " · Κεραμίδες")
     g = G()
     for j in range(84):
         x = (j - 41.5) * 0.824
-        line(g, stone(), (x - 0.41, 0, 17.63), (x + 0.41, 0, 17.63), 0.208, 12)
+        # Sculpted peaked ridge tile spine (koryphaioi) + rhythmic miniature ridge palmette finials.
+        g.loft(
+            IVORY,
+            [
+                [(x - 0.41, -0.26, 17.44), (x - 0.41, -0.14, 17.72), (x - 0.41, 0.0, 17.88), (x - 0.41, 0.14, 17.72), (x - 0.41, 0.26, 17.44)],
+                [(x + 0.41, -0.26, 17.44), (x + 0.41, -0.14, 17.72), (x + 0.41, 0.0, 17.88), (x + 0.41, 0.14, 17.72), (x + 0.41, 0.26, 17.44)],
+            ],
+            smooth=False,
+        )
+        if j % 2 == 1 and 2 < j < 81:
+            g.ell(IVORY, (x, 0, 17.99), (0.14, 0.075, 0.14), 8)
+            g.ell(GOLD, (x, 0, 17.99), (0.06, 0.088, 0.06), 7)
     # Visible timber trusses over the chamber ceilings.
     for i in range(-7, 8):
         x = i * 4.29
@@ -1919,11 +2698,13 @@ def interior():
         for i in (-1, 0, 1):
             doric(-4.656, 3.213 * i, floor, height=h, radius=r, inner=True).emit(NAOS, "Στοά · 短边")
         g.box(IVORY, (-4.656, 0, floor + h + 0.333), (0.947, 11.914, 0.666), 0.024)
-    water = finish("浅池", (0.066, 0.122, 0.143), 0.125, 0.048, 0.39)
-    g.box(water, (7.077, 0, 0.505), (9.84, 8.83, 0.039))
+    water = finish("浅池", (0.025, 0.048, 0.056), 0.038, 0.022, metal=0.22, ao_str=0.0, coat=0.92, bump_str=0.008)
+    g.box(water, (7.077, 0, 0.508), (9.82, 8.80, 0.036))
     for s in (-1, 1):
-        g.box(SHADE, (7.077, 4.472 * s, 0.529), (10.07, 0.128, 0.086), 0.013)
-        g.box(SHADE, (7.077 + 4.99 * s, 0, 0.529), (0.14, 8.812, 0.086), 0.013)
+        g.box(ELEUS, (7.077, 4.465 * s, 0.532), (10.12, 0.165, 0.092), 0.016)
+        g.box(IVORY, (7.077, 4.565 * s, 0.518), (10.30, 0.065, 0.064), 0.010)
+        g.box(ELEUS, (7.077 + 5.00 * s, 0, 0.532), (0.175, 8.82, 0.092), 0.016)
+        g.box(IVORY, (7.077 + 5.10 * s, 0, 0.518), (0.065, 9.04, 0.064), 0.010)
     g.emit(NAOS, "Λεκάνη · 浅池")
     g = facade("E", -0.5, 0.486)
     athena(g)
@@ -1980,15 +2761,15 @@ def interior():
             for s in (-1, 1):
                 g.box(IVORY, (x + 0.921 * s, y, 13.024), (0.274, 2.127, 0.24), 0.031)
                 g.box(IVORY, (x, y + 0.921 * s, 13.024), (1.578, 0.274, 0.24), 0.031)
-            g.ell(GOLD, (x, y, 13.022), (0.132, 0.132, 0.076), 8)
+            g.ell(GOLD, (x, y, 13.022), (0.118, 0.118, 0.072), 10)
             for k in range(8):
                 a = k * tau / 8
                 line(
                     g,
-                    IVORY,
-                    (x + 0.135 * cos(a), y + 0.135 * sin(a), 13.043),
-                    (x + 0.432 * cos(a), y + 0.432 * sin(a), 13.048),
-                    0.067,
+                    GOLD,
+                    (x + 0.12 * cos(a), y + 0.12 * sin(a), 13.044),
+                    (x + 0.34 * cos(a), y + 0.34 * sin(a), 13.048),
+                    0.044,
                     6,
                 )
     g.emit(TOP, "Φατνώματα · 格顶")
@@ -2036,9 +2817,9 @@ def photography():
     light("Ουρανός · 天光", (36, -12, 53), (0, 0, 4), 31990, (0.739, 0.848, 1), 56)
     light("Ανάκλαση · 反光", (-51, 18, 26), (0, 0, 6), 13730, (1, 0.92, 0.827), 37)
     if not RUIN:
-        light("Θύρα · 门口漫射", (21, 0, 7), (-1, 0, 5), 1062, (1, 0.909, 0.786), 4)
-        light("Αθηνά · 顶部补光", (6, -3, 12.49), (0, 0, 6.5), 657, (1, 0.836, 0.65), 5)
-        light("Στοά · 廊下反光", (3, 5, 8.27), (1, 0, 6), 346, (0.73, 0.853, 1), 3)
+        light("Θύρα · 门口漫射", (21, 0, 7), (-1, 0, 5.2), 1080, (1, 0.915, 0.80), 4.8)
+        light("Αθηνά · 顶部主光", (6.8, -5.6, 11.8), (0, 0.3, 6.4), 980, (1, 0.840, 0.65), 3.6)
+        light("Στοά · 廊下反光", (3.8, 5.4, 7.6), (0.5, 0.4, 5.8), 320, (0.72, 0.85, 1), 3.6)
 
     def camera(name, pos, target, focal):
         data = bpy.data.cameras.new(name)

@@ -50,114 +50,355 @@ def local(x, f, t):
     return place(x, f, t)
 
 
-def pigment(name, rgb, loss=0.05, metal=0, rough=0.68):
-    """Mineral paint over a thin earth-colored ground, with patches of exposed clay."""
+def _ensure_nodes(m):
+    if bpy.app.version < (5, 0, 0) or m.node_tree is None:
+        m.use_nodes = True
+    return m.node_tree.nodes, m.node_tree.links.new
+
+
+def _mix_rgba(nodes, link, blend_type, fac, a, b, loc, clamp_factor=True):
+    n = nodes.new("ShaderNodeMix")
+    n.data_type = "RGBA"
+    n.blend_type = blend_type
+    n.clamp_factor = clamp_factor
+    n.location = loc
+    if isinstance(fac, (int, float)):
+        n.inputs[0].default_value = fac
+    else:
+        link(fac, n.inputs[0])
+    if isinstance(a, tuple):
+        n.inputs[6].default_value = a
+    else:
+        link(a, n.inputs[6])
+    if isinstance(b, tuple):
+        n.inputs[7].default_value = b
+    else:
+        link(b, n.inputs[7])
+    return n.outputs[2]
+
+
+def _ao_node(nodes, distance, samples, loc):
+    ao = nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = samples
+    ao.only_local = False
+    ao.location = loc
+    ao.inputs["Distance"].default_value = distance
+    return ao.outputs["AO"]
+
+
+def pigment(name, rgb, loss=0.05, metal=0, rough=0.72, clay_rgb=(0.24, 0.125, 0.072)):
+    """Authentic Yuan mineral pigment over red-ochre clay ground (红泥地仗) with AO & edge wear."""
     m = bpy.data.materials.new(name)
-    m.use_nodes = True
+    nodes, link = _ensure_nodes(m)
     m.diffuse_color = (*rgb, 1)
-    nodes, link = m.node_tree.nodes, m.node_tree.links.new
     bs = nodes.get("Principled BSDF")
-    bs.inputs["Roughness"].default_value = rough
     bs.inputs["Metallic"].default_value = metal
-    bs.inputs["Specular IOR Level"].default_value = 0.31
+    bs.inputs["Specular IOR Level"].default_value = 0.22 if metal < 0.15 else 0.40
 
     def node(k, x, y):
         ob = nodes.new("ShaderNode" + k)
         ob.location = x, y
         return ob
 
-    pos = node("NewGeometry", -1170, 220).outputs["Position"]
+    geo = node("NewGeometry", -1320, 220)
+    pos = geo.outputs["Position"]
+    pointy = geo.outputs["Pointiness"]
 
-    def noise(scale, detail, y):
-        n = node("TexNoise", -942, y)
+    def noise(scale, detail, rough_n, y):
+        n = node("TexNoise", -1060, y)
         n.inputs["Scale"].default_value = scale
         n.inputs["Detail"].default_value = detail
-        n.inputs["Roughness"].default_value = 0.702
+        n.inputs["Roughness"].default_value = rough_n
         link(pos, n.inputs[0])
-        return n.outputs[0]
+        return n.outputs["Fac"]
 
-    patina = noise(30.7, 7, 603)
-    tint = noise(4.6, 4, 161)
-    pore = noise(528, 4, -212)
-    ramp = node("ValToRGB", -608, 640)
-    link(patina, ramp.inputs[0])
+    broad = noise(5.2, 5.0, 0.64, 520)
+    patina = noise(23.0, 7.0, 0.68, 240)
+    edge_n = noise(42.0, 6.0, 0.72, -40)
+    pore = noise(380.0, 5.0, 0.70, -320)
 
-    def scaled(v):
-        return (*(c * v for c in rgb), 1)
+    broad_mr = node("MapRange", -760, 520)
+    link(broad, broad_mr.inputs[0])
+    for i, v in enumerate((0.26, 0.74, 0.72, 1.15), 1):
+        broad_mr.inputs[i].default_value = v
+    base_col = _mix_rgba(nodes, link, "MULTIPLY", 1.0, (*rgb, 1), broad_mr.outputs["Result"], (-520, 480))
 
-    for e, t, v in zip(
-        ramp.color_ramp.elements, (0.235, 0.824), (0.39 if loss else 0.63, 1.28 if loss else 1.23)
-    ):
-        e.position = t
-        e.color = scaled(v)
-    if loss:
-        loss = min(0.101, loss * 1.07 + 0.002)
-        for t, color in [
-            (0.674 - loss, scaled(0.72)),
-            (0.693 - loss, (0.091, 0.055, 0.038, 1)),
-            (0.724 - loss, (0.54, 0.424, 0.334, 1)),
-            (0.762 - loss, (0.338, 0.245, 0.16, 1)),
-        ]:
-            ramp.color_ramp.elements.new(t).color = color
-    fade = node("MapRange", -614, 202)
-    link(tint, fade.inputs[0])
-    for i, v in enumerate((0.265, 0.717, 0.48 if loss else 0.78, 1.43 if loss else 1.22), 1):
-        fade.inputs[i].default_value = v
-    mix = node("MixRGB", -291, 488)
-    mix.blend_type = "MULTIPLY"
-    mix.inputs[0].default_value = 1
-    link(ramp.outputs[0], mix.inputs[1])
-    link(fade.outputs[0], mix.inputs[2])
-    # A broken top coat, fine specks of gesso remain in areas of dark paint.
-    stipple = node("MapRange", -590, -535)
-    link(pore, stipple.inputs[0])
-    for i, v in enumerate((0.306, 0.681, 0.70 if loss else 0.894, 1.22 if loss else 1.06), 1):
-        stipple.inputs[i].default_value = v
-    dust = node("MixRGB", -65, 501)
-    dust.blend_type = "MULTIPLY"
-    dust.inputs[0].default_value = 1
-    link(mix.outputs[0], dust.inputs[1])
-    link(stipple.outputs[0], dust.inputs[2])
-    link(dust.outputs[0], bs.inputs["Base Color"])
+    patina_mr = node("MapRange", -760, 240)
+    link(patina, patina_mr.inputs[0])
+    for i, v in enumerate((0.24, 0.78, 0.74, 1.10), 1):
+        patina_mr.inputs[i].default_value = v
+    col = _mix_rgba(nodes, link, "MULTIPLY", 0.88, base_col, patina_mr.outputs["Result"], (-300, 460))
+
+    pore_mr = node("MapRange", -760, -320)
+    link(pore, pore_mr.inputs[0])
+    for i, v in enumerate((0.24, 0.76, 0.80, 1.05), 1):
+        pore_mr.inputs[i].default_value = v
+    col = _mix_rgba(nodes, link, "MULTIPLY", 0.72, col, pore_mr.outputs["Result"], (-100, 460))
+
+    if loss > 0.005:
+        edge_mr = node("MapRange", -760, -40)
+        link(pointy, edge_mr.inputs[0])
+        edge_mr.inputs[1].default_value = 0.506
+        edge_mr.inputs[2].default_value = 0.558
+        edge_mr.inputs[3].default_value = 0.0
+        edge_mr.inputs[4].default_value = 1.0
+
+        patch_mr = node("MapRange", -760, 100)
+        link(edge_n, patch_mr.inputs[0])
+        thresh = max(0.50, 0.66 - loss * 1.45)
+        patch_mr.inputs[1].default_value = thresh
+        patch_mr.inputs[2].default_value = min(0.92, thresh + 0.14)
+        patch_mr.inputs[3].default_value = 0.0
+        patch_mr.inputs[4].default_value = 1.0
+
+        wear_mul = node("Math", -500, 40)
+        wear_mul.operation = "MULTIPLY"
+        link(edge_mr.outputs["Result"], wear_mul.inputs[0])
+        link(patch_mr.outputs["Result"], wear_mul.inputs[1])
+
+        wear_scale = node("Math", -330, 40)
+        wear_scale.operation = "MULTIPLY"
+        wear_scale.inputs[1].default_value = min(0.72, 0.36 + loss * 3.8)
+        link(wear_mul.outputs["Value"], wear_scale.inputs[0])
+
+        rub_mr = node("MapRange", -520, -160)
+        link(patina, rub_mr.inputs[0])
+        rub_mr.inputs[1].default_value = max(0.68, 0.80 - loss * 1.1)
+        rub_mr.inputs[2].default_value = max(0.79, 0.91 - loss * 1.0)
+        rub_mr.inputs[3].default_value = 0.0
+        rub_mr.inputs[4].default_value = min(0.32, loss * 3.5)
+
+        wear_add = node("Math", -160, -20)
+        wear_add.operation = "MAXIMUM"
+        link(wear_scale.outputs["Value"], wear_add.inputs[0])
+        link(rub_mr.outputs["Result"], wear_add.inputs[1])
+
+        col = _mix_rgba(nodes, link, "MIX", wear_add.outputs["Value"], col, (*clay_rgb, 1), (80, 420))
+
+        rough_mr = node("MapRange", -60, -140)
+        link(wear_add.outputs["Value"], rough_mr.inputs[0])
+        rough_mr.inputs[1].default_value = 0.0
+        rough_mr.inputs[2].default_value = 1.0
+        rough_mr.inputs[3].default_value = max(0.30, rough - 0.05)
+        rough_mr.inputs[4].default_value = min(0.95, rough + 0.19)
+        link(rough_mr.outputs["Result"], bs.inputs["Roughness"])
+    else:
+        rough_mr = node("MapRange", -120, -140)
+        link(patina, rough_mr.inputs[0])
+        rough_mr.inputs[1].default_value = 0.25
+        rough_mr.inputs[2].default_value = 0.78
+        rough_mr.inputs[3].default_value = max(0.18, rough - 0.06)
+        rough_mr.inputs[4].default_value = min(0.95, rough + 0.06)
+        link(rough_mr.outputs["Result"], bs.inputs["Roughness"])
+
+    ao = _ao_node(nodes, 0.095, 8, (-120, 680))
+    ao_mr = node("MapRange", 60, 660)
+    link(ao, ao_mr.inputs[0])
+    ao_mr.inputs[1].default_value = 0.18
+    ao_mr.inputs[2].default_value = 0.96
+    ao_mr.inputs[3].default_value = 0.0
+    ao_mr.inputs[4].default_value = 1.0
+    crevice_rgb = (rgb[0] * 0.28 + 0.025, rgb[1] * 0.23 + 0.015, rgb[2] * 0.20 + 0.012, 1)
+    col = _mix_rgba(nodes, link, "MIX", ao_mr.outputs["Result"], crevice_rgb, col, (280, 440))
+    link(col, bs.inputs["Base Color"])
+
     grain = None
     for tex, distance, strength, x in [
-        (pore, 0.00081, 0.40 if loss else 0.16, -547),
-        (patina, 0.00262, 0.34 if loss else 0.13, -290),
+        (pore, 0.00072, 0.34 if loss else 0.16, -320),
+        (patina, 0.0024, 0.28 if loss else 0.14, -80),
     ]:
-        bump = node("Bump", x, -145)
+        bump = node("Bump", x, -320)
         bump.inputs["Distance"].default_value = distance
         bump.inputs["Strength"].default_value = strength
         link(tex, bump.inputs["Height"])
         if grain is not None:
             link(grain, bump.inputs["Normal"])
-        grain = bump.outputs[0]
+        grain = bump.outputs["Normal"]
     link(grain, bs.inputs["Normal"])
     return m
 
 
-flesh = pigment("粉面", (0.584, 0.372, 0.324), 0)
-powder = pigment("粉底 · 浅赭", (0.434, 0.311, 0.217), 0)
-lining = pigment("米白 · 里衣", (0.521, 0.434, 0.379), 0.046)
-edge = pigment("象牙色 · 帛", (0.627, 0.523, 0.434), 0.045)
-brow = pigment("黛色", (0.066, 0.026, 0.018), 0)
-ink = pigment("墨线", (0.012, 0.007, 0.006), 0, rough=0.48)
-iris = pigment("瞳仁", (0.027, 0.011, 0.006), 0, rough=0.32)
-eye = pigment("眼白", (0.822, 0.737, 0.614), 0, rough=0.39)
-rouge = pigment("淡绛 · 唇", (0.195, 0.025, 0.046), 0)
-hair = pigment("褪墨 · 鬓发", (0.267, 0.205, 0.181), 0.035)
-silver = pigment("发丝 · 粉化", (0.434, 0.368, 0.312), 0.028)
-cinnabar = pigment("朱砂", (0.203, 0.042, 0.043), 0.066)
-wine = pigment("绛", (0.196, 0.021, 0.031), 0.036)
-rose = pigment("胭脂", (0.426, 0.031, 0.064), 0.037)
-jade = pigment("石绿", (0.055, 0.125, 0.077), 0.068)
-azurite = pigment("石青", (0.016, 0.108, 0.112), 0.044)
-forest = pigment("衣褶 · 深绿", (0.045, 0.091, 0.065), 0.039)
-patina = pigment("地仗 · 褐", (0.108, 0.044, 0.032), 0.069)
-ochre = pigment("裙地 · 土红", (0.224, 0.093, 0.056), 0.049)
-bronze = pigment("赭金", (0.241, 0.111, 0.056), 0.076, 0.19)
-gilt = pigment("残金", (0.434, 0.238, 0.095), 0.069, 0.43, 0.58)
-plinth = pigment("座 · 岩绿", (0.058, 0.094, 0.082), 0.078)
-clay = pigment("旧泥", (0.172, 0.117, 0.075), 0.032)
+def flesh_material(name, base_rgb, blush_rgb, crevice_rgb, rough=0.62, sss=0.042):
+    """Warm aged Yuan clay-polychrome flesh (铅粉底 + 微暖赭红面颊晕染 + AO 褶皱阴沉)."""
+    m = bpy.data.materials.new(name)
+    nodes, link = _ensure_nodes(m)
+    m.diffuse_color = (*base_rgb, 1)
+    bs = nodes.get("Principled BSDF")
+    bs.inputs["Specular IOR Level"].default_value = 0.28
+    bs.inputs["Subsurface Weight"].default_value = sss
+    if "Subsurface Scale" in bs.inputs:
+        bs.inputs["Subsurface Scale"].default_value = 0.009
+    if "Subsurface Radius" in bs.inputs:
+        bs.inputs["Subsurface Radius"].default_value = (1.0, 0.45, 0.25)
+
+    def node(k, x, y):
+        ob = nodes.new("ShaderNode" + k)
+        ob.location = x, y
+        return ob
+
+    pos = node("NewGeometry", -1180, 140).outputs["Position"]
+
+    def noise(scale, detail, y):
+        n = node("TexNoise", -940, y)
+        n.inputs["Scale"].default_value = scale
+        n.inputs["Detail"].default_value = detail
+        n.inputs["Roughness"].default_value = 0.58
+        link(pos, n.inputs[0])
+        return n.outputs["Fac"]
+
+    wash = noise(6.5, 3.0, 320)
+    micro = noise(280.0, 4.0, -80)
+
+    w_mr = node("MapRange", -680, 320)
+    link(wash, w_mr.inputs[0])
+    w_mr.inputs[1].default_value = 0.28
+    w_mr.inputs[2].default_value = 0.72
+    w_mr.inputs[3].default_value = 0.0
+    w_mr.inputs[4].default_value = 0.46
+    col = _mix_rgba(nodes, link, "MIX", w_mr.outputs["Result"], (*base_rgb, 1), (*blush_rgb, 1), (-420, 280))
+
+    m_mr = node("MapRange", -680, -80)
+    link(micro, m_mr.inputs[0])
+    m_mr.inputs[1].default_value = 0.25
+    m_mr.inputs[2].default_value = 0.75
+    m_mr.inputs[3].default_value = 0.90
+    m_mr.inputs[4].default_value = 1.04
+    col = _mix_rgba(nodes, link, "MULTIPLY", 0.65, col, m_mr.outputs["Result"], (-180, 280))
+
+    ao = _ao_node(nodes, 0.055, 8, (-420, 520))
+    ao_mr = node("MapRange", -180, 520)
+    link(ao, ao_mr.inputs[0])
+    ao_mr.inputs[1].default_value = 0.26
+    ao_mr.inputs[2].default_value = 0.96
+    ao_mr.inputs[3].default_value = 0.0
+    ao_mr.inputs[4].default_value = 1.0
+    col = _mix_rgba(nodes, link, "MIX", ao_mr.outputs["Result"], (*crevice_rgb, 1), col, (80, 300))
+    link(col, bs.inputs["Base Color"])
+
+    r_mr = node("MapRange", -420, -240)
+    link(wash, r_mr.inputs[0])
+    r_mr.inputs[1].default_value = 0.28
+    r_mr.inputs[2].default_value = 0.74
+    r_mr.inputs[3].default_value = max(0.46, rough - 0.11)
+    r_mr.inputs[4].default_value = min(0.84, rough + 0.09)
+    link(r_mr.outputs["Result"], bs.inputs["Roughness"])
+
+    bump = node("Bump", -120, -260)
+    bump.inputs["Distance"].default_value = 0.00045
+    bump.inputs["Strength"].default_value = 0.09
+    link(micro, bump.inputs["Height"])
+    link(bump.outputs["Normal"], bs.inputs["Normal"])
+    return m
+
+
+def gilt_material(name, gold_rgb=(0.72, 0.52, 0.21), bole_rgb=(0.25, 0.088, 0.046), wear=0.20, rough=0.36):
+    """Antique 沥粉贴金 gold leaf over warm vermilion-ochre bole (朱红金胶地)."""
+    m = bpy.data.materials.new(name)
+    nodes, link = _ensure_nodes(m)
+    m.diffuse_color = (*gold_rgb, 1)
+    bs = nodes.get("Principled BSDF")
+    bs.inputs["Specular IOR Level"].default_value = 0.55
+
+    def node(k, x, y):
+        ob = nodes.new("ShaderNode" + k)
+        ob.location = x, y
+        return ob
+
+    geo = node("NewGeometry", -1140, 120)
+    pos = geo.outputs["Position"]
+    n_wear = node("TexNoise", -900, 180)
+    n_wear.inputs["Scale"].default_value = 28.0
+    n_wear.inputs["Detail"].default_value = 5.0
+    n_wear.inputs["Roughness"].default_value = 0.62
+    link(pos, n_wear.inputs[0])
+
+    n_fine = node("TexNoise", -900, -140)
+    n_fine.inputs["Scale"].default_value = 340.0
+    n_fine.inputs["Detail"].default_value = 4.0
+    link(pos, n_fine.inputs[0])
+
+    w_mr = node("MapRange", -640, 180)
+    link(n_wear.outputs["Fac"], w_mr.inputs[0])
+    w_mr.inputs[1].default_value = max(0.32, 0.72 - wear)
+    w_mr.inputs[2].default_value = min(0.95, 0.88 - wear * 0.6)
+    w_mr.inputs[3].default_value = 0.0
+    w_mr.inputs[4].default_value = 0.85
+
+    ao = _ao_node(nodes, 0.045, 8, (-640, 420))
+    ao_mr = node("MapRange", -400, 420)
+    link(ao, ao_mr.inputs[0])
+    ao_mr.inputs[1].default_value = 0.25
+    ao_mr.inputs[2].default_value = 0.95
+    ao_mr.inputs[3].default_value = 0.28
+    ao_mr.inputs[4].default_value = 1.0
+
+    col = _mix_rgba(nodes, link, "MIX", w_mr.outputs["Result"], (*gold_rgb, 1), (*bole_rgb, 1), (-340, 180))
+    col = _mix_rgba(nodes, link, "MULTIPLY", 0.85, col, ao_mr.outputs["Result"], (-100, 220))
+    link(col, bs.inputs["Base Color"])
+
+    met_mr = node("MapRange", -340, -10)
+    link(w_mr.outputs["Result"], met_mr.inputs[0])
+    met_mr.inputs[1].default_value = 0.0
+    met_mr.inputs[2].default_value = 1.0
+    met_mr.inputs[3].default_value = 0.88
+    met_mr.inputs[4].default_value = 0.06
+    link(met_mr.outputs["Result"], bs.inputs["Metallic"])
+
+    r_mr = node("MapRange", -340, -210)
+    link(w_mr.outputs["Result"], r_mr.inputs[0])
+    r_mr.inputs[1].default_value = 0.0
+    r_mr.inputs[2].default_value = 1.0
+    r_mr.inputs[3].default_value = rough
+    r_mr.inputs[4].default_value = 0.78
+    link(r_mr.outputs["Result"], bs.inputs["Roughness"])
+
+    bump = node("Bump", -100, -220)
+    bump.inputs["Distance"].default_value = 0.0005
+    bump.inputs["Strength"].default_value = 0.14
+    link(n_fine.outputs["Fac"], bump.inputs["Height"])
+    link(bump.outputs["Normal"], bs.inputs["Normal"])
+    return m
+
+
+def glazed_material(name, rgb, rough=0.14, coat=0.90, coat_rough=0.06):
+    """Glazed inlaid glass/obsidian eye or lacquered lip detail."""
+    m = bpy.data.materials.new(name)
+    nodes, link = _ensure_nodes(m)
+    m.diffuse_color = (*rgb, 1)
+    bs = nodes.get("Principled BSDF")
+    bs.inputs["Base Color"].default_value = (*rgb, 1)
+    bs.inputs["Roughness"].default_value = rough
+    bs.inputs["Specular IOR Level"].default_value = 0.62
+    if "Coat Weight" in bs.inputs:
+        bs.inputs["Coat Weight"].default_value = coat
+        bs.inputs["Coat Roughness"].default_value = coat_rough
+    return m
+
+
+flesh = flesh_material("粉面", (0.495, 0.348, 0.268), (0.452, 0.245, 0.182), (0.205, 0.118, 0.088), rough=0.68, sss=0.042)
+powder = flesh_material("粉底 · 浅赭", (0.372, 0.252, 0.178), (0.325, 0.195, 0.138), (0.155, 0.096, 0.065), rough=0.72, sss=0.025)
+lining = pigment("米白 · 里衣", (0.472, 0.398, 0.336), 0.036, rough=0.80)
+edge = pigment("象牙色 · 帛", (0.538, 0.452, 0.366), 0.034, rough=0.78)
+brow = pigment("黛色", (0.048, 0.022, 0.015), 0, rough=0.62)
+ink = pigment("墨线", (0.010, 0.006, 0.005), 0, rough=0.45)
+iris = glazed_material("瞳仁 · 琥珀釉", (0.052, 0.021, 0.010), rough=0.14, coat=0.92, coat_rough=0.05)
+pupil = glazed_material("瞳孔 · 黑釉", (0.006, 0.004, 0.004), rough=0.06, coat=0.98, coat_rough=0.03)
+eye = glazed_material("眼白", (0.642, 0.578, 0.482), rough=0.30, coat=0.40, coat_rough=0.14)
+rouge = glazed_material("淡绛 · 唇", (0.238, 0.072, 0.052), rough=0.48, coat=0.18, coat_rough=0.30)
+hair = pigment("褪墨 · 鬓发", (0.225, 0.175, 0.152), 0.024, rough=0.64)
+silver = pigment("发丝 · 粉化", (0.375, 0.322, 0.275), 0.018, rough=0.66)
+cinnabar = pigment("朱砂", (0.265, 0.046, 0.038), 0.042, rough=0.66)
+wine = pigment("绛", (0.215, 0.028, 0.034), 0.028, rough=0.68)
+rose = pigment("胭脂", (0.385, 0.035, 0.054), 0.028, rough=0.66)
+jade = pigment("石绿", (0.055, 0.145, 0.088), 0.042, rough=0.72)
+azurite = pigment("石青", (0.018, 0.112, 0.118), 0.034, rough=0.70)
+forest = pigment("衣褶 · 深绿", (0.044, 0.102, 0.070), 0.030, rough=0.74)
+patina = pigment("地仗 · 褐", (0.115, 0.052, 0.034), 0.048, rough=0.80)
+ochre = pigment("裙地 · 土红", (0.238, 0.098, 0.058), 0.038, rough=0.74)
+bronze = gilt_material("赭金", (0.46, 0.288, 0.128), (0.19, 0.075, 0.040), wear=0.35, rough=0.44)
+gilt = gilt_material("残金", (0.74, 0.535, 0.220), (0.25, 0.092, 0.046), wear=0.20, rough=0.34)
+plinth = pigment("座 · 岩绿", (0.055, 0.098, 0.082), 0.054, rough=0.82, clay_rgb=(0.20, 0.112, 0.065))
+clay = pigment("旧泥", (0.185, 0.118, 0.074), 0.024, rough=0.88, clay_rgb=(0.14, 0.085, 0.052))
 
 
 def sample(points, k):
@@ -255,20 +496,20 @@ class Sculpture:
         return ob
 
 
-copper = pigment("冠带 · 乌金", (0.135, 0.089, 0.054), 0.05, 0.19)
-dark = pigment("重赭 · 衣缘", (0.063, 0.045, 0.033), 0.044)
-leaf = pigment("浅绿", (0.128, 0.253, 0.174), 0.056)
-moss = pigment("青灰", (0.101, 0.146, 0.112), 0.042)
-ivory = pigment("粉白", (0.74, 0.659, 0.527), 0.016)
-flax = pigment("银白", (0.561, 0.544, 0.454), 0.023, 0.15)
-shadow = pigment("褶内", (0.035, 0.021, 0.019), 0.016)
-maroon = pigment("胭脂 · 袍", (0.239, 0.027, 0.046), 0.059)
-dust = pigment("灰金 · 细线", (0.27, 0.181, 0.105), 0.039, 0.11)
-pale = pigment("彩绘 · 眉", (0.296, 0.181, 0.129), 0)
-lid = pigment("眼缘", (0.369, 0.181, 0.147), 0)
-lip = pigment("唇线", (0.137, 0.012, 0.019), 0)
-lip_inner = pigment("口腔", (0.026, 0.005, 0.008), 0)
-teeth = pigment("牙", (0.627, 0.579, 0.465), 0)
+copper = pigment("冠带 · 乌金", (0.145, 0.092, 0.054), 0.038, 0.22, rough=0.58)
+dark = pigment("重赭 · 衣缘", (0.068, 0.046, 0.033), 0.034, rough=0.76)
+leaf = pigment("浅绿", (0.118, 0.245, 0.168), 0.040, rough=0.72)
+moss = pigment("青灰", (0.098, 0.148, 0.112), 0.034, rough=0.76)
+ivory = pigment("粉白", (0.625, 0.548, 0.438), 0.015, rough=0.68)
+flax = pigment("银白", (0.495, 0.468, 0.392), 0.016, 0.14, rough=0.60)
+shadow = pigment("褶内", (0.032, 0.019, 0.016), 0.010, rough=0.84)
+maroon = pigment("胭脂 · 袍", (0.245, 0.032, 0.044), 0.034, rough=0.66)
+dust = gilt_material("灰金 · 细线", (0.64, 0.468, 0.205), (0.22, 0.090, 0.045), wear=0.30, rough=0.40)
+pale = pigment("彩绘 · 眉", (0.075, 0.044, 0.030), 0, rough=0.60)
+lid = flesh_material("眼缘", (0.378, 0.225, 0.172), (0.325, 0.162, 0.122), (0.16, 0.085, 0.062), rough=0.60, sss=0.03)
+lip = glazed_material("唇线", (0.148, 0.028, 0.026), rough=0.46, coat=0.18, coat_rough=0.32)
+lip_inner = pigment("口腔", (0.018, 0.004, 0.005), 0, rough=0.82)
+teeth = pigment("牙", (0.56, 0.495, 0.392), 0, rough=0.38)
 
 
 def bell(x, w):
@@ -385,21 +626,21 @@ def rock(p, m, cx, f, t, w, d, h):
     p.loft(rows, m)
 
 
-# A continuous face cut through horizontal sections, including nose, jowls and chin.
+# A continuous face cut through horizontal sections, sculpted brow, deep orbits, dignified scholar jaw & chin.
 HEAD = [
     (96, 1, 2, 0),
     (101, 19, 29, -4),
     (114, 33, 43, -4),
     (134, 38.2, 47, -2),
-    (149, 39.6, 48.8, -1),
-    (165, 39.8, 49.5, 0.8),
-    (181, 38.6, 48, 2.4),
-    (195, 36.8, 46, 4.4),
-    (205, 34.7, 41, 8.4),
-    (215, 30, 34.2, 14.8),
-    (225, 22.6, 25.7, 23),
-    (232, 13, 16, 29),
-    (235.1, 2, 3, 35),
+    (149, 39.4, 48.5, -1),
+    (165, 39.6, 49.0, 0.8),
+    (181, 38.0, 47.4, 2.4),
+    (195, 35.6, 45.0, 4.4),
+    (205, 32.8, 39.6, 8.2),
+    (215, 27.6, 32.6, 14.0),
+    (225, 20.6, 24.4, 21.4),
+    (232, 12.2, 15.2, 27.5),
+    (235.1, 2, 3, 33.5),
 ]
 
 
@@ -409,12 +650,23 @@ def shape(u, h):
     def g(a, b, w, d):
         return bell(x - a, w) * bell(h - b, d)
 
-    f = 2.6 * g(16, 151, 14, 5.7) - 4.72 * g(17.6, 162, 12.9, 7.6) + 2.88 * g(17.8, 163.7, 8.7, 4.6)
-    f += 4.1 * g(22, 177, 11.5, 11.3) + 1.6 * g(27, 188, 11, 16)
-    f += 8.93 * g(0, 174.5, 5.48, 16.11) + 9.7 * g(0, 183.31, 4.98, 4.73) + 5.83 * g(5.6, 184.45, 3.39, 3.65)
-    f -= 2.74 * g(4.6, 186.36, 2.1, 1.07) + 1.19 * g(8.21, 181.59, 1.8, 4.64)
-    f += 1.19 * g(1.72, 190.91, 1.13, 3.57) + 3.37 * g(0, 199.22, 12.74, 7.05) - 0.71 * g(8.7, 199.1, 2, 1.9)
-    return f + 4.59 * g(0, 215.83, 14.1, 9.31) - 1.33 * g(0, 206.71, 7.91, 2.45)
+    # Gentle noble brow ridge (眉弓) + deeper orbital sockets (眼窝) for serene scholar eyes.
+    f = 5.6 * g(15.5, 151.5, 14.2, 5.4) + 1.8 * g(0.0, 152.5, 7.2, 5.0)
+    f -= 7.4 * g(17.4, 162.5, 11.8, 6.8)
+    f += 1.7 * g(17.6, 163.5, 7.4, 3.6)
+    # Soft warm cheekbones (颧骨) & tapered dignified jawline.
+    f += 4.9 * g(21.8, 177.2, 11.0, 10.6) - 1.5 * g(23.5, 195.8, 8.5, 8.5)
+    # Smooth nose bridge, rounded tip, flared alae (鼻翼), recessed nostrils (鼻孔).
+    f += 10.0 * g(0.0, 174.5, 5.0, 15.5) + 10.6 * g(0.0, 183.4, 5.1, 4.8)
+    f += 6.8 * g(5.9, 184.5, 3.5, 3.7) - 1.9 * g(8.6, 181.8, 1.9, 4.2)
+    f -= 4.4 * g(4.2, 186.6, 1.95, 1.12)
+    # Philtrum (人中) groove & subtle smiling cheek lift.
+    f += 1.55 * g(1.8, 190.8, 1.05, 3.5) - 1.15 * g(0.0, 191.2, 1.05, 3.2)
+    f += 1.45 * g(12.2, 195.5, 3.4, 4.6) - 1.25 * g(9.8, 198.2, 2.0, 2.1)
+    # Soft lip cushion with recessed inner oral cavity & balanced noble chin (no bloated bulge).
+    f += 3.2 * g(0.0, 199.0, 11.8, 6.4) - 3.8 * g(0.0, 198.2, 7.4, 1.95)
+    f += 3.1 * g(0.0, 214.2, 11.2, 7.4) - 1.8 * g(0.0, 206.4, 7.4, 2.2)
+    return f
 
 
 def skin(u, h, offset=0):
@@ -425,11 +677,11 @@ def skin(u, h, offset=0):
 def portrait():
     p = Sculpture()
     rows = []
-    for j in range(273):
-        h = 96 + 139.1 * j / 272
+    for j in range(289):
+        h = 96 + 139.1 * j / 288
         w, d, b = section(HEAD, h)
         row = []
-        for a in circle(268):
+        for a in circle(288):
             u = w * sin(a)
             f = b + d * cos(a) + shape(u, h) * min(1, max(0, cos(a) * 3))
             row.append(place(u, f, h))
@@ -437,180 +689,188 @@ def portrait():
     p.loft(rows, flesh)
 
     def trace(m, path, n=5):
-        # Resample in the local surface chart before offsetting the thin painted strokes.
-        p.cord(m, [(*skin(x, h, v), r) for x, h, v, r in spline(path, n)], 1, 10)
+        p.cord(m, [(*skin(x, h, v), r) for x, h, v, r in spline(path, n)], 1, 12)
 
     for s in (-1, 1):
-        p.orb(flesh, *place(38 * s, -0.3, 180), 5.81, 8.89, 17.71, 32, -s * 0.86)
+        p.orb(flesh, *place(36.8 * s, 0.0, 180.5), 4.6, 7.6, 15.8, 28, -s * 0.72)
 
         def ear(m, pts):
-            p.cord(m, [(*place(x * s, f, h), r) for x, f, h, r in pts], 6)
+            p.cord(m, [(*place(x * s, f, h), r) for x, f, h, r in pts], 6, sides=12)
 
         ear(
             flesh,
             [
-                (36, 4, 173, 2),
-                (39, 6, 165, 2.1),
-                (43, 3, 165, 1.8),
-                (44, 0, 170, 1.96),
-                (43.1, 2, 181, 1.69),
-                (40.7, 4, 192, 1.79),
-                (38, 4, 199, 2.58),
-                (36, 3, 196, 2.4),
+                (35.8, 4.2, 173, 2.0),
+                (39.0, 6.2, 165, 2.1),
+                (43.0, 3.2, 165, 1.85),
+                (44.0, 0.2, 170.2, 1.95),
+                (43.1, 2.2, 181, 1.7),
+                (40.7, 4.2, 192, 1.8),
+                (38.0, 4.0, 199, 2.55),
+                (35.8, 3.0, 196, 2.35),
             ],
         )
         ear(
             powder,
-            [(39, 6.9, 169, 1.1), (41.5, 6.86, 174, 2.23), (40.8, 7.6, 181, 1.99), (40.1, 6.18, 188, 0.51)],
+            [(39.0, 7.0, 169, 1.08), (41.4, 6.9, 174.2, 2.22), (40.8, 7.6, 181, 2.0), (40.0, 6.2, 188, 0.55)],
         )
         ear(
             flesh,
-            [(40.2, 8.11, 173, 0.84), (39.8, 8.73, 177, 1.06), (41, 8.61, 180, 0.91), (40, 8.3, 184, 0.61)],
+            [(40.2, 8.15, 173, 0.85), (39.8, 8.75, 177, 1.08), (41.0, 8.65, 180.2, 0.92), (40.0, 8.35, 184, 0.62)],
         )
+        # Recessed dark nostrils inside sculpted alae.
+        p.orb(lip_inner, *skin(s * 4.15, 186.65, 0.12), 1.38, 0.82, 0.78, 16)
         trace(
-            pale,
+            powder,
             [
-                (s * 2.15, 186.7, 0.03, 0.11),
-                (s * 4, 186.28, 0.22, 0.71),
-                (s * 5.71, 186.31, 0.12, 0.57),
-                (s * 7.06, 186.88, 0.06, 0.06),
+                (s * 2.2, 186.8, 0.04, 0.14),
+                (s * 4.1, 186.3, 0.22, 0.70),
+                (s * 5.9, 186.35, 0.14, 0.54),
+                (s * 7.2, 186.9, 0.05, 0.12),
             ],
         )
 
-        # Narrow tapered eyes under modelled lids. Paint stops on the curved eyeball.
+        # Serene alert inlaid glazed scholar eyes inside deep orbital sockets (no stark comic outline!).
+        ex, eh = s * 17.5, 162.8
+        e_base = skin(ex, eh, -2.45)
+        p.orb(eye, *e_base, 5.2, 4.0, 4.1, 32)
+        gx, gh = ex - s * 0.35, eh - 0.15
+        p.orb(iris, *skin(gx, gh, 0.96), 2.95, 1.32, 2.70, 28)
+        p.orb(pupil, *skin(gx, gh, 1.52), 1.56, 0.68, 1.46, 22)
+
         def lidpoint(a, b):
-            x = s * (9.55 + 16.15 * a)
-            r = sin(pi * a) ** 0.8
-            mid = 164.33 - 2.68 * a - 0.13 * sin(2 * pi * a)
-            h = mid + r * (-2.68 + 4.31 * b)
-            v = 0.25 + 1.34 * r * sin(pi * b)
+            x = s * (8.6 + 18.4 * a)
+            r = sin(pi * a) ** 0.78
+            mid = 164.4 - 2.6 * a + 0.25 * sin(pi * a) - 0.40 * a * a
+            h = mid + r * (-2.25 + 4.25 * b)
+            v = 0.80 + 1.95 * r * sin(pi * b)
             return x, h, v
 
-        p.loft(
-            [[skin(*lidpoint(0.001 + 0.998 * i / 54, j / 16)) for i in range(55)] for j in range(17)],
-            eye,
-            False,
-            False,
-            s == 1,
-        )
-        for m, r, add in ((iris, 2.68, 0.06), (ink, 1.46, 0.15)):
-            rows = []
-            for i in range(25):
-                a = 0.443 + r / 16.15 * cos(pi * (0.006 + 0.988 * i / 24))
-                x, h, _ = lidpoint(a, 0.45)
-                rad = r * sin(pi * (0.006 + 0.988 * i / 24))
-                lo, hi = lidpoint(a, 0)[1], lidpoint(a, 1)[1]
-                y = 162.316
-                t0, t1 = max(lo, y - rad), min(hi, y + rad)
-                if t1 - t0 < 0.008:
-                    continue
-                rows.append(
-                    [
-                        skin(
-                            *lidpoint(a, (u - lo) / (hi - lo))[:2], lidpoint(a, (u - lo) / (hi - lo))[2] + add
-                        )
-                        for u in (t0 + j * (t1 - t0) / 14 for j in range(15))
-                    ]
-                )
-            p.loft(rows, m, False, False, s == 1)
         for lower in (0, 1):
-            arc = []
-            rim = []
-            base = []
-            for j in range(23):
-                a = 0.001 + 0.998 * j / 22
+            lid_rows = []
+            for j in range(29):
+                a = 0.002 + 0.996 * j / 28
                 x, h, v = lidpoint(a, lower)
-                k = sin(pi * a) ** 0.48
-                arc.append((x, h, 0.32, 0.11 + (0.31 if lower else 0.66) * k))
-                rim.append((x, h + (0.56 if lower else -0.7) * k, 0.08, 0.27 + (0.62 if lower else 0.95) * k))
-                base.append((x, h + (-1.71 * k if not lower else 1.74 * k), -0.17, 0.04 + 0.87 * k))
-            trace(lid if lower else ink, arc, 2)
-            trace(flesh, rim, 2)
-            trace(flesh, base, 2)
+                k = sin(pi * a) ** 0.56
+                ring = []
+                for q in range(13):
+                    th = tau * q / 12
+                    rad_h = (0.76 if lower else 1.04) * (0.25 + 0.92 * k)
+                    rad_v = (0.90 if lower else 1.34) * (0.22 + 0.92 * k)
+                    shift_h = (0.80 if lower else -0.98) * k
+                    ring.append(skin(x, h + shift_h + rad_h * cos(th), (0.86 + 0.40 * k) + rad_v * sin(th)))
+                lid_rows.append(ring)
+            p.loft(lid_rows, flesh, True, True, flip=False)
+            if not lower:
+                arc = []
+                for j in range(25):
+                    a = 0.004 + 0.992 * j / 24
+                    x, h, v = lidpoint(a, lower)
+                    k = sin(pi * a) ** 0.52
+                    arc.append((x, h - 0.10 * k, 1.40 + 0.58 * k, 0.14 + 0.60 * k))
+                trace(ink, arc, 2)
+            else:
+                arc = []
+                for j in range(25):
+                    a = 0.004 + 0.992 * j / 24
+                    x, h, v = lidpoint(a, lower)
+                    k = sin(pi * a) ** 0.52
+                    arc.append((x, h + 0.14 * k, 1.24 + 0.44 * k, 0.08 + 0.22 * k))
+                trace(powder, arc, 2)
+
+        # Gentle eyelid crease (眼褶) & smiling lower-lid cushion (卧蚕).
         trace(
-            lid,
+            powder,
             [
-                (s * 10, 161.1, 0.07, 0.08),
-                (s * 14.1, 158, 0.01, 0.17),
-                (s * 19.5, 156.6, 0.03, 0.24),
-                (s * 25, 158.3, 0.03, 0.05),
+                (s * 9.5, 160.8, 0.65, 0.12),
+                (s * 14.0, 158.1, 0.90, 0.22),
+                (s * 19.6, 157.0, 0.84, 0.24),
+                (s * 25.8, 158.3, 0.42, 0.10),
+            ],
+        )
+        # Graceful smooth arched willow-leaf eyebrows (柳叶儒眉) without inner peak kink.
+        trace(
+            flesh,
+            [
+                (s * 6.0, 153.2, 0.42, 0.55),
+                (s * 11.4, 149.4, 0.30, 1.75),
+                (s * 18.0, 147.6, 0.22, 1.95),
+                (s * 24.8, 147.8, 0.16, 1.45),
+                (s * 30.8, 150.2, 0.05, 0.35),
             ],
         )
         trace(
-            pale,
+            brow,
             [
-                (s * 5.4, 155, 0.06, 0.12),
-                (s * 11, 150.4, 0.06, 0.39),
-                (s * 17, 148, 0.02, 0.57),
-                (s * 23, 147.7, 0.02, 0.43),
-                (s * 30.7, 150.3, 0.03, 0.055),
+                (s * 6.8, 152.9, 0.80, 0.44),
+                (s * 12.2, 149.2, 1.42, 1.08),
+                (s * 18.6, 147.6, 1.66, 1.04),
+                (s * 25.2, 147.9, 1.28, 0.72),
+                (s * 31.2, 150.4, 0.28, 0.16),
             ],
+            n=6,
+        )
+        trace(
+            ink,
+            [
+                (s * 7.8, 152.6, 0.98, 0.22),
+                (s * 13.4, 148.8, 1.62, 0.66),
+                (s * 19.8, 147.3, 1.74, 0.56),
+                (s * 26.0, 147.9, 1.32, 0.34),
+                (s * 30.8, 150.2, 0.35, 0.10),
+            ],
+            n=6,
         )
 
-    # Recessed corners, a small dark interval and the surviving line of teeth.
+    # Refined slightly parted speaking scholar mouth: dark recessed cavity + continuous sculpted teeth ridge.
     def mouth(u, v):
         arch = sqrt(max(0, 1 - u * u))
         return skin(
-            u * 8.71, 198.3 - 0.51 * u * u + (v - 0.5) * 5.16 * arch, 0.144 + 0.61 * arch * sin(pi * v)
+            u * 9.0, 198.2 - 0.78 * u * u + (v - 0.5) * 4.8 * arch, 0.12 + 0.42 * arch * sin(pi * v)
         )
 
     p.loft(
         [[mouth(0.999 * (i / 30 - 1), j / 12) for i in range(61)] for j in range(13)], lip_inner, False, False
     )
-    for k in (-1, 1):
-        for x, r, h in ((1.54, 1.68, 1.13), (4.38, 1.26, 0.99)):
-            p.orb(teeth, *skin(k * x, 197.501, 0.96), r, 0.9, h, 20)
-        trace(
-            lip,
-            [
-                (k * 9.5, 197.75, 0.04, 0.31),
-                (k * 8.38, 197.99, 0.167, 1.18),
-                (k * 7.2, 200.31, 0.198, 0.509),
-                (k * 5.5, 201.17, 0.08, 0.12),
-            ],
-        )
+    tooth_rows = []
+    for i in range(37):
+        u = -0.74 + 1.48 * i / 36
+        arch = sqrt(max(0, 1 - u * u))
+        groove = 0.16 * (1 - abs(sin(u * 4.0 * pi)) ** 0.78)
+        col_pts = []
+        for j in range(7):
+            v = j / 6
+            h_t = 196.7 - 0.45 * u * u + v * 2.15 * arch
+            off = 0.58 - groove + 0.30 * sin(pi * v)
+            col_pts.append(skin(u * 8.2, h_t, off))
+        tooth_rows.append(col_pts)
+    p.loft(tooth_rows, teeth, False, False, flip=False)
+
+    # Softly modeled scholar lips (removed stark outer dark liner so lips look sculpted, not drawn!).
     trace(
         rouge,
         [
-            (-9.21, 197.07, 0.21, 0.43),
-            (-6.05, 195.84, 0.62, 1.26),
-            (-2.75, 195.55, 0.62, 1.31),
-            (0, 195.81, 0.71, 1.11),
-            (3.12, 195.42, 0.71, 1.34),
-            (6.8, 195.74, 0.18, 1.16),
-            (9.23, 197.46, 0.13, 0.37),
+            (-9.2, 197.2, 0.45, 0.40),
+            (-6.0, 195.9, 0.94, 1.24),
+            (-2.6, 195.5, 1.22, 1.24),
+            (0.0, 195.85, 1.30, 1.06),
+            (2.8, 195.45, 1.22, 1.26),
+            (6.4, 195.8, 0.90, 1.20),
+            (9.2, 197.3, 0.42, 0.38),
         ],
+        n=6,
     )
     trace(
         rouge,
         [
-            (-8.61, 199.23, 0.21, 0.51),
-            (-5.1, 201.01, 0.62, 1.47),
-            (0.3, 200.93, 0.66, 1.36),
-            (6.06, 200.92, 0.58, 1.22),
-            (9.23, 198.38, 0.22, 0.31),
+            (-8.6, 199.1, 0.46, 0.44),
+            (-5.2, 200.85, 1.18, 1.48),
+            (0.2, 200.88, 1.42, 1.52),
+            (5.6, 200.80, 1.16, 1.36),
+            (8.9, 198.4, 0.44, 0.32),
         ],
+        n=6,
     )
-    trace(lip, [(-7, 200.43, 1.65, 0.22), (0, 200.12, 1.89, 0.36), (7, 200.25, 1.35, 0.18)])
-    # Small losses of ground and pigment near the cheek and nose.
-    for x, h, scale in [
-        (-26, 181, 1.05),
-        (-22, 179, 0.66),
-        (22, 188, 0.71),
-        (5.91, 184, 0.42),
-        (-8.9, 196, 0.38),
-    ]:
-        for j in range(8):
-            u = x + scale * (1.16 * sin(j * 3.59) + 0.42 * cos(j))
-            v = h + scale * (1.67 * cos(j * 1.92) + 0.83 * sin(j))
-            p.orb(
-                ivory if j % 4 else powder,
-                *skin(u, v, 0.059),
-                (0.21 + 0.17 * cos(j * 0.72)) * scale,
-                0.109,
-                0.32 * scale,
-                8,
-            )
     p.emit("面塑 · 眉眼与微启的唇")
 
 
@@ -663,6 +923,8 @@ def headdress():
         ]
     ):
         rows.append([place(w * sin(a), f + d * cos(a), h - 14.7 * max(0, cos(a)) ** 2) for a in circle(128)])
+    # Back hair mass beneath the crown cap (darker ink-brown shade matching traditional Yuan bun).
+    p.orb(brow, *place(0, -15, 158), 37.8, 36.2, 48.5, 36)
     p.loft(rows, lambda i, j: dark if i < 19 or i > 25 else copper)
     for i in (-1, 1):
         link(
@@ -748,210 +1010,359 @@ def headdress():
         a = j * 0.367
         sx = sin(a)
         link(
-            bronze,
+            gilt,
             [
-                (sx * 3, 30, 82, 1.28),
-                (sx * 8, 31, 81 - 7 * cos(a), 2.54),
-                (sx * 14, 29, 79 - 12 * cos(a), 2.9),
-                (sx * 16, 26, 77 - 17 * cos(a), 0.31),
+                (sx * 3, 30.2, 82, 1.2),
+                (sx * 8, 31.2, 81 - 7 * cos(a), 2.35),
+                (sx * 14, 29.5, 79 - 12 * cos(a), 2.55),
+                (sx * 16, 26.2, 77 - 17 * cos(a), 0.35),
             ],
         )
         link(
-            gilt,
+            bronze,
             [
-                (sx * 4, 33, 81, 0.33),
-                (sx * 9, 33, 80 - 8 * cos(a), 0.62),
-                (sx * 14, 31, 79 - 12 * cos(a), 0.19),
+                (sx * 4, 33.1, 81, 0.38),
+                (sx * 9, 33.1, 80 - 8 * cos(a), 0.72),
+                (sx * 14, 31.2, 79 - 12 * cos(a), 0.25),
             ],
         )
-    p.orb(gilt, *place(0, 34.9, 82), 5.8, 5.2, 5.73)
-    p.orb(copper, *place(0, 39.3, 107.6), 12.1, 5.23, 11.99)
+    p.orb(gilt, *place(0, 35.0, 82), 5.6, 5.0, 5.5, 24)
+    p.orb(copper, *place(0, 39.3, 107.6), 12.1, 5.23, 11.99, 28)
     for i in range(12):
         a = i * tau / 12
         x, t = sin(a), cos(a)
         link(
             copper,
             [
-                (x * 8, 40, 107.6 + t * 7, 3.49),
-                (x * 14, 37, 107.6 + t * 12, 4.52),
-                (x * 18, 33, 107.6 + t * 15, 1.3),
+                (x * 8, 40, 107.6 + t * 7, 3.3),
+                (x * 14, 37, 107.6 + t * 12, 4.25),
+                (x * 18, 33, 107.6 + t * 15, 1.15),
             ],
         )
-        p.orb(gilt, *place(14 * x, 41, 107.6 + 12 * t), 1.61, 1.44, 1.74, 15)
-    for r, m, v in ((10.88, dark, 1.6), (9.51, gilt, 1.17), (7.81, bronze, 1.07)):
-        link(m, [(r * sin(a), 44.2, 107.6 + r * cos(a), v) for a in circle(32) + [tau]], 2, 8)
-    p.orb(dust, *place(0, 44.7, 107.6), 7.94, 3.46, 7.49)
+        p.orb(gilt, *place(14 * x, 41.2, 107.6 + 12 * t), 1.65, 1.48, 1.78, 16)
+    for r, m, v in ((10.88, dark, 1.55), (9.51, gilt, 1.20), (7.81, bronze, 1.05)):
+        link(m, [(r * sin(a), 44.3, 107.6 + r * cos(a), v) for a in circle(40) + [tau]], 2, 10)
+    p.orb(gilt, *place(0, 44.7, 107.6), 7.6, 3.2, 7.2, 24)
     p.emit("冠饰 · 折面、花钿与交叠浅带")
 
 
 def sun_disk():
-    """A shallow cockerel relief on a vermilion disk, cradled in green cloud scrolls."""
+    """Museum-grade Yuan Dynasty 沥粉贴金 high-relief solar rooster inside a crimson lacquer sun disk."""
     p = Sculpture()
-    red = pigment("日轮 · 朱髹", (0.303, 0.041, 0.069), 0.025)
-    plumage = pigment("鸡羽 · 乌褐", (0.059, 0.038, 0.032), 0.024)
-    ridge = pigment("羽脊 · 灰赭", (0.158, 0.101, 0.072), 0.028)
-    pale = pigment("云头 · 粉绿", (0.227, 0.514, 0.324), 0.043)
-    middle = pigment("云气 · 石绿", (0.073, 0.284, 0.167), 0.05)
+    cx, cz = -111.0, 288.0
+    red = pigment("日轮 · 朱髹", (0.315, 0.036, 0.044), 0.018, rough=0.46, clay_rgb=(0.22, 0.095, 0.055))
+    red_comb = glazed_material("鸡冠 · 朱漆", (0.42, 0.042, 0.040), rough=0.38, coat=0.45, coat_rough=0.18)
+    rooster_gold = gilt_material("金鸡 · 贴金", (0.76, 0.56, 0.22), (0.24, 0.09, 0.042), wear=0.16, rough=0.30)
+    rooster_bronze = gilt_material("金鸡 · 赭铜", (0.36, 0.225, 0.105), (0.12, 0.055, 0.030), wear=0.30, rough=0.42)
+    rooster_dark = pigment("金鸡 · 乌漆羽地", (0.068, 0.038, 0.028), 0.012, rough=0.52)
+    beak_mat = gilt_material("鸡喙 · 赭金", (0.64, 0.44, 0.17), (0.22, 0.10, 0.045), wear=0.15, rough=0.36)
+    bird_eye = glazed_material("鸡眸 · 黑釉", (0.008, 0.005, 0.004), rough=0.05, coat=0.98, coat_rough=0.03)
+    rim_gold = gilt_material("日轮 · 沥粉金边", (0.78, 0.57, 0.225), (0.26, 0.095, 0.048), wear=0.14, rough=0.32)
+    pale = pigment("云头 · 粉绿", (0.215, 0.495, 0.308), 0.026, rough=0.66)
+    middle = pigment("云气 · 石绿", (0.068, 0.265, 0.158), 0.032, rough=0.68)
 
-    # The rounded lip blends into the face, just under the feather roots.
+    # Gently domed vermilion lacquer disk framed by a crisp stepped antique-gold sun rim (沥粉贴金).
     sections = [
-        (180.8, 1),
-        (180.8, 31.4),
-        (181, 33.25),
-        (182.3, 34.7),
-        (184.2, 35.1),
-        (188.4, 35),
-        (190.1, 34.55),
-        (190.83, 33.5),
-        (191, 31.4),
-        (191.06, 24),
-        (191.1, 10),
-        (191.1, 1),
+        (180.6, 1.0),
+        (180.6, 31.8),
+        (180.9, 33.6),
+        (182.2, 35.1),
+        (184.4, 35.4),
+        (188.6, 35.3),
+        (190.4, 34.8),
+        (191.2, 33.6),
+        (191.3, 31.4),
+        (191.6, 22.0),
+        (191.8, 10.0),
+        (191.8, 1.0),
     ]
-    p.loft([[(-111 + r * cos(a), f, 288 + r * sin(a)) for a in circle(112)] for f, r in sections], red)
+    p.loft([[(cx + r * cos(a), f, cz + r * sin(a)) for a in circle(128)] for f, r in sections], red)
 
-    def relief(m, path, bed=190.87):
-        # Each sweep intersects the bed. Width and projection vary independently.
-        curve = spline(path, 5)
+    # Seamless closed torus rings (no 3 o'clock cord cap pinch seam!).
+    for rad, f_off, thick in ((34.1, 191.85, 1.38), (32.3, 191.70, 0.52), (30.9, 191.60, 0.30)):
+        ring_rows = []
+        n_seg = 112
+        for i in range(n_seg + 1):
+            a = tau * (i % n_seg) / n_seg
+            ca, sa = cos(a), sin(a)
+            ring_rows.append(
+                [
+                    (cx + (rad + thick * cos(th)) * ca, f_off + thick * 0.72 * sin(th), cz + (rad + thick * cos(th)) * sa)
+                    for th in circle(12)
+                ]
+            )
+        p.loft(ring_rows, rim_gold, closed=True, caps=False, flip=False)
+
+    def relief_coord(x, y, f_add=0.0):
+        return (cx + x, 191.65 + f_add, cz + y)
+
+    def feather_blade(mat, spine_pts, width_pts, h_pts, ridge_mat=None, bed=191.55):
+        """Sculpted curved tapered feather blade with optional raised central rachis quill spine."""
+        n_s = len(spine_pts)
+        packed = [(spine_pts[i][0], spine_pts[i][1], width_pts[i], h_pts[i]) for i in range(n_s)]
+        curve = spline(packed, 6)
         rows = []
+        ridge_pts = []
         for i, (x, y, w, h) in enumerate(curve):
             a, b = curve[max(0, i - 1)], curve[min(len(curve) - 1, i + 1)]
             dx, dy = b[0] - a[0], b[1] - a[1]
             d = max(0.0001, sqrt(dx * dx + dy * dy))
-            w = max(0.016, w)
-            rows.append(
-                [
-                    (-111 + x - dy * w * sin(v) / d, bed + h * cos(v), 288 + y + dx * w * sin(v) / d)
-                    for v in circle(16)
-                ]
-            )
-        p.loft(rows, m, flip=False)
+            nx, ny = -dy / d, dx / d
+            ww = max(0.08, w)
+            hh = max(0.06, h)
+            ring = []
+            for k in range(16):
+                th = tau * k / 16
+                ct, st = cos(th), sin(th)
+                # Slightly flattened, softly keeled blade profile.
+                arch = (1.0 - 0.18 * st * st) if ct > 0 else 0.45
+                ring.append((cx + x + nx * ww * st, bed + hh * ct * arch, cz + y + ny * ww * st))
+            rows.append(ring)
+            ridge_pts.append((cx + x, bed + hh * 0.96, cz + y, max(0.08, ww * 0.18)))
+        p.loft(rows, mat, flip=False)
+        if ridge_mat is not None:
+            p.cord(ridge_mat, ridge_pts, n=1, sides=6, ratio=0.7)
 
-    # Legs and toes, in two slightly offset planes.
-    for x, k in ((2, -1), (10, 1)):
-        foot = x - 3.5
-        relief(
-            ridge,
+    # Low sculpted cloud crest inside bottom of sun disk so claws stand firmly on cloud, not floating!
+    for ux, uy, rx, ry, h in (
+        (-5.5, 13.8, 5.2, 2.2, 1.5),
+        (1.0, 14.3, 6.2, 2.4, 1.65),
+        (7.2, 13.9, 4.8, 2.1, 1.45),
+    ):
+        p.orb(middle, *relief_coord(ux, uy, 0.45), rx, h, ry, 18)
+        p.cord(
+            pale,
             [
-                (x, -1, 1.28, 1.58),
-                (x + 0.64, 3.84, 0.86, 1.17),
-                (x + 0.28, 5.05, 1.03, 1.28),
-                (foot, 11.84, 0.55, 1.02),
-                (foot - 0.23, 12.92, 0.68, 0.98),
+                (*relief_coord(ux - rx * 0.72, uy - 0.25, 0.95), 0.35),
+                (*relief_coord(ux, uy - 0.75, 1.25), 0.52),
+                (*relief_coord(ux + rx * 0.72, uy - 0.15, 0.92), 0.32),
             ],
+            n=2,
+            sides=8,
         )
-        for j in (-1, 1):
-            relief(
-                plumage,
+
+    # Sturdy avian legs: feathered thighs, hock joint, scaled tarsi, rear spur & splayed clawed toes.
+    for hip_x, knee_x, foot_x, f_bias in ((-1.8, -0.4, -4.2, 0.55), (5.8, 7.6, 4.4, 0.0)):
+        # Feathered drumstick thigh emerging naturally from lower belly plumage.
+        feather_blade(
+            rooster_bronze,
+            [(hip_x, -0.8), (hip_x + 0.6, 2.2), (knee_x, 4.8)],
+            [3.2, 2.5, 1.35],
+            [2.05, 1.85, 1.35],
+            ridge_mat=rooster_gold,
+            bed=191.55 + f_bias * 0.5,
+        )
+        # Articulated scaled tarsus descending to the cloud crest.
+        tarsus = [
+            (*relief_coord(knee_x, 4.6, 0.55 + f_bias), 1.05),
+            (*relief_coord(knee_x - 1.1, 7.8, 0.65 + f_bias), 0.85),
+            (*relief_coord(foot_x + 0.2, 11.4, 0.62 + f_bias), 0.78),
+            (*relief_coord(foot_x, 12.6, 0.60 + f_bias), 0.85),
+        ]
+        p.cord(beak_mat, tarsus, n=3, sides=10, ratio=0.72)
+        # Fine rear spur (鸡距).
+        p.cord(
+            beak_mat,
+            [(*relief_coord(foot_x + 1.0, 9.8, 0.65 + f_bias), 0.52), (*relief_coord(foot_x + 2.8, 9.3, 0.72 + f_bias), 0.14)],
+            n=2,
+            sides=7,
+        )
+        # Three splayed front toes + one rear hallux gripping the cloud crest.
+        for dx, dy, w0 in ((-5.2, 1.3, 0.58), (-4.0, 2.1, 0.54), (-2.1, 2.5, 0.48), (3.1, 1.3, 0.52)):
+            p.cord(
+                beak_mat,
                 [
-                    (foot, 12.48, 0.5, 0.9),
-                    (foot - 1.48 + j, 12.83 + j * 0.5, 0.41, 0.77),
-                    (foot - 4.64 + 1.32 * j, 13.57 + j * 0.78, 0.09, 0.44),
+                    (*relief_coord(foot_x, 12.5, 0.65 + f_bias), w0),
+                    (*relief_coord(foot_x + dx * 0.62, 12.5 + dy * 0.55, 0.72 + f_bias), w0 * 0.72),
+                    (*relief_coord(foot_x + dx, 12.5 + dy, 0.42 + f_bias), 0.16),
                 ],
+                n=2,
+                sides=8,
+                ratio=0.75,
             )
-        relief(
-            plumage,
-            [(foot, 12.6, 0.47, 0.81), (foot + 1.63, 12.48, 0.28, 0.65), (foot + 2.62, 13, 0.06, 0.33)],
-        )
-    # The tail rises from the rump before fanning down the right side of the disk.
+
+    # Full proud torso volume (deep dark lacquer base beneath overlapping golden feathers).
+    feather_blade(
+        rooster_dark,
+        [(-12.2, -5.8), (-6.8, -4.6), (0.8, -3.9), (8.2, -5.2), (13.4, -8.2)],
+        [4.8, 7.6, 8.2, 6.2, 2.6],
+        [2.7, 3.6, 3.8, 3.1, 1.6],
+        bed=191.50,
+    )
+
+    # Sweeping multi-layered arched sickle tail plumes (major + lesser sickles & coverts).
+    major_sickles = [
+        ([(8.0, -7.8), (14.6, -15.4), (22.8, -17.2), (27.6, -10.8), (28.2, -1.8)], [2.1, 2.35, 2.05, 1.35, 0.25], rooster_gold),
+        ([(8.6, -7.0), (16.4, -13.2), (24.4, -12.6), (28.6, -4.8), (28.0, 4.4)], [1.9, 2.15, 1.85, 1.25, 0.24], rooster_gold),
+        ([(9.2, -6.2), (17.2, -10.2), (24.8, -7.8), (28.2, 0.8), (26.4, 9.2)], [1.75, 1.95, 1.68, 1.12, 0.22], rooster_bronze),
+    ]
+    for pts, ws, mat in major_sickles:
+        feather_blade(mat, pts, ws, [1.05, 1.75, 1.65, 1.15, 0.32], ridge_mat=rooster_gold if mat is rooster_bronze else rim_gold, bed=191.52)
+
+    lesser_sickles = [
+        ([(7.2, -7.2), (13.8, -12.6), (20.4, -12.2), (23.8, -6.4)], [1.6, 1.8, 1.4, 0.25], rooster_dark),
+        ([(8.0, -6.0), (14.6, -9.2), (20.8, -6.6), (23.4, 0.2)], [1.5, 1.68, 1.3, 0.22], rooster_gold),
+        ([(8.2, -4.8), (14.0, -6.0), (19.4, -1.8), (21.6, 4.8)], [1.35, 1.55, 1.18, 0.22], rooster_bronze),
+        ([(7.5, -4.0), (12.8, -3.5), (17.0, 1.2), (18.2, 6.2)], [1.25, 1.4, 1.05, 0.20], rooster_dark),
+        ([(6.5, -3.4), (11.2, -1.8), (14.6, 2.8)], [1.2, 1.25, 0.3], rooster_bronze),
+    ]
+    for i, (pts, ws, mat) in enumerate(lesser_sickles):
+        feather_blade(mat, pts, ws, [1.2, 1.6, 1.2, 0.35][: len(pts)], ridge_mat=rooster_gold, bed=191.68 + 0.08 * (i % 2))
+
+    # Puffed sculpted breast with overlapping antique-gold scalloped chest plumage.
+    for row_i, (bx, by, n_sc, rad) in enumerate([(-11.2, -6.0, 4, 2.0), (-8.8, -3.0, 4, 2.2), (-5.8, -0.4, 4, 2.1)]):
+        for k in range(n_sc):
+            ang = -0.35 + k * 0.42
+            px = bx + rad * 1.15 * sin(ang)
+            py = by + rad * 0.65 * cos(ang)
+            feather_blade(
+                rooster_bronze if (row_i + k) % 2 else rooster_gold,
+                [(px - 1.4, py - 1.6), (px + 0.4, py + 0.4), (px + 1.8, py + 2.0)],
+                [1.4, 1.8, 0.55],
+                [1.2, 1.65, 0.65],
+                bed=192.25 + 0.12 * row_i,
+            )
+
+    # 3-tier carved overlapping folded wing (scapulars, mid coverts, curved primary flights).
+    # Tier 3 (back): 6 sweeping curved tapered primary flight feathers (staggered length, no blocky chop!).
     for i in range(6):
-        x = 27.4 + 2.64 * sin(0.8 * i)
-        y = -16.3 + i * 5.05
-        relief(
-            plumage if i % 2 else ridge,
-            [
-                (6, -6, 0.85, 1.18),
-                (12.3, -11 + 0.78 * i, 2.03, 1.83),
-                (18.4, -16.69 + 1.58 * i, 1.61, 1.64),
-                (x - 3.5, -17.29 + 3.61 * i, 0.86, 1.07),
-                (x, y, 0.14, 0.61),
-            ],
+        wy = -7.6 + i * 1.36
+        tip_x = 16.4 - i * 0.85 + 0.8 * sin(i)
+        feather_blade(
+            rooster_gold if i % 2 == 0 else rooster_bronze,
+            [(-4.5 + i * 0.32, wy - 0.5), (3.6 + i * 0.38, wy + 0.6), (10.8 + i * 0.22, wy + 1.4), (tip_x, wy + 1.75 + 0.15 * i)],
+            [1.15, 1.46, 1.15, 0.10],
+            [1.25, 1.72, 1.25, 0.20],
+            ridge_mat=rim_gold,
+            bed=192.95 + 0.08 * (i % 3),
         )
-    # Round breast and short arched neck.
-    relief(
-        plumage,
-        [
-            (-18.3, -16.97, 1.17, 1.22),
-            (-15.99, -17.23, 2.79, 2.54),
-            (-12.13, -15.19, 2.28, 2.56),
-            (-9.64, -11.45, 2.58, 2.88),
-            (-8.27, -6.16, 3.58, 3.08),
-            (-5.76, -3.93, 3.09, 2.94),
-        ],
-    )
-    relief(
-        plumage,
-        [
-            (-11, -6.5, 1.08, 1.33),
-            (-8.16, -5.23, 5.12, 2.58),
-            (-2.11, -5.06, 7.17, 3.32),
-            (5.82, -4.81, 6.92, 3.18),
-            (11.17, -5.88, 4.23, 2.58),
-            (15.31, -9.55, 0.3, 1.26),
-        ],
-    )
-    # Axial feathering on the folded wing.
-    for i in range(4):
-        y = -10.04 + 2.46 * i
-        relief(
-            ridge,
-            [
-                (-9.07 + 0.62 * i, y, 0.22, 0.71),
-                (-5 + i, y + 0.89, 0.88, 1.63),
-                (3.5 + i, y + 0.89, 1.01, 1.84),
-                (10.8, y + 0.49, 0.74, 1.44),
-                (15.78 - 1.26 * i, y - 0.73, 0.086, 0.63),
-            ],
-            192.96 - 0.17 * abs(i - 1),
+    # Tier 2 (middle): 5 overlapping curved secondary covert blades.
+    for i in range(5):
+        wy = -8.2 + i * 1.42
+        feather_blade(
+            rooster_bronze if i % 2 == 0 else rooster_dark,
+            [(-7.6 + i * 0.3, wy - 0.2), (-2.0 + i * 0.35, wy + 0.72), (4.2 + i * 0.22, wy + 1.05)],
+            [1.25, 1.58, 0.22],
+            [1.25, 1.78, 0.34],
+            ridge_mat=rooster_gold,
+            bed=193.55 + 0.07 * (i % 2),
         )
-    relief(ridge, [(-23.21, -13.21, 0.09, 0.49), (-21.34, -16.39, 1.23, 1.41), (-17.25, -16.32, 1.04, 1.8)])
-    p.orb(plumage, -128.51, 191.59, 271.18, 3.88, 2.29, 3.19)
+    # Tier 1 (upper shoulder): tight overlapping antique-gold scapular scales.
     for i in range(4):
-        p.orb(ridge, -130.08 + 1.37 * i, 191.46, 268.73 - 0.58 * sin(i), 1.15, 1.21, 1.15 + 0.27 * sin(i), 14)
-    p.orb(ridge, -128.64, 193.66, 270.32, 1.05, 0.48, 1.01, 18)
-    p.orb(ink, -128.93, 194, 270.33, 0.53, 0.25, 0.59, 16)
+        wy = -8.6 + i * 1.45
+        feather_blade(
+            rooster_gold,
+            [(-9.4, wy - 0.2), (-5.8, wy + 0.45), (-2.4, wy + 0.72)],
+            [1.2, 1.55, 0.4],
+            [1.1, 1.68, 0.5],
+            bed=194.15,
+        )
+
+    # Proud arched S-curve neck blending seamlessly into chest + fuller cascading golden hackle plumes (颈羽).
+    feather_blade(
+        rooster_bronze,
+        [(-18.2, -17.2), (-15.8, -14.5), (-12.8, -9.8), (-9.4, -4.8), (-5.5, -2.5)],
+        [2.6, 3.1, 4.1, 4.9, 4.2],
+        [2.0, 2.4, 3.0, 3.1, 2.2],
+        bed=191.75,
+    )
+    for i in range(7):
+        t = i / 6.0
+        sx0 = -17.0 + 5.8 * t
+        sy0 = -15.8 + 7.2 * t
+        feather_blade(
+            rooster_gold if i % 2 == 0 else rooster_bronze,
+            [(sx0, sy0), (sx0 + 2.8, sy0 + 2.2), (sx0 + 6.2, sy0 + 3.6)],
+            [1.05, 1.40, 0.16],
+            [1.15, 1.62, 0.32],
+            ridge_mat=rim_gold,
+            bed=193.05 + 0.16 * t,
+        )
+
+    # Regal head, sharp parted crowing beak, 5-tooth serrated crimson comb, wattles & inlaid eye.
+    p.orb(rooster_gold, *relief_coord(-18.1, -17.7, 1.85), 3.6, 2.3, 3.1, 24)
+    # Slightly parted curved upper & lower golden beak (昂首欲啼).
+    p.cord(
+        beak_mat,
+        [
+            (*relief_coord(-20.8, -18.2, 1.9), 1.35),
+            (*relief_coord(-23.8, -17.4, 2.0), 0.92),
+            (*relief_coord(-26.1, -15.8, 1.9), 0.18),
+        ],
+        n=3,
+        sides=10,
+        ratio=0.72,
+    )
+    p.cord(
+        beak_mat,
+        [
+            (*relief_coord(-20.8, -16.9, 1.8), 1.02),
+            (*relief_coord(-23.2, -16.1, 1.85), 0.68),
+            (*relief_coord(-24.8, -15.2, 1.78), 0.16),
+        ],
+        n=3,
+        sides=10,
+        ratio=0.68,
+    )
+    # Crisp 5-tooth serrated crimson-lacquer comb (鸡冠).
+    for i, (ox, oy, rx, ry) in enumerate(
+        [
+            (-20.8, -20.6, 1.05, 1.55),
+            (-19.2, -21.7, 1.15, 2.05),
+            (-17.4, -21.9, 1.22, 2.18),
+            (-15.6, -21.2, 1.18, 1.95),
+            (-14.0, -19.8, 1.05, 1.55),
+        ]
+    ):
+        p.orb(red_comb, *relief_coord(ox, oy, 1.95), rx, 1.05, ry, 14, slant=-0.35 + i * 0.18)
+    # Twin sculpted wattles (肉垂) under chin + subtle pale ear lobe patch.
+    p.orb(red_comb, *relief_coord(-20.1, -14.7, 2.05), 1.15, 0.95, 1.95, 14, slant=-0.18)
+    p.orb(red_comb, *relief_coord(-18.6, -14.2, 1.90), 1.05, 0.85, 1.65, 14, slant=0.12)
+    p.orb(ivory, *relief_coord(-16.1, -16.9, 3.05), 0.88, 0.42, 1.02, 12)
+    # Glossy dark inlaid bead eye framed by raised gilt orbital ring.
+    p.orb(rim_gold, *relief_coord(-18.9, -18.0, 3.45), 1.18, 0.55, 1.14, 18)
+    p.orb(bird_eye, *relief_coord(-19.1, -18.0, 3.82), 0.68, 0.38, 0.70, 16)
     p.emit("日轮 · 鸡纹浅浮雕")
 
+    # Crisp beveled Yuan 如意云头 layered green cloud scrolls with antique-gilt crest piping.
     p = Sculpture()
     p.cord(
         middle,
         [
-            (-147, 184, 313, 2.04),
-            (-135, 185, 316, 6.33),
-            (-118, 185, 310, 6.93),
-            (-106, 185, 308, 6.81),
-            (-88, 186, 313, 7.33),
-            (-78, 184, 319, 5.51),
-            (-67, 183, 328, 3.66),
-            (-63, 181, 329, 1.26),
+            (-148, 184, 313, 2.2),
+            (-135, 185, 316, 6.4),
+            (-118, 185, 310, 7.0),
+            (-106, 185, 308, 6.9),
+            (-88, 186, 313, 7.3),
+            (-78, 184, 319, 5.5),
+            (-67, 183, 328, 3.7),
+            (-63, 181, 329, 1.3),
         ],
-        sides=18,
+        sides=20,
     )
-    for i, (x, y, r, hand) in enumerate(
-        ((-145, 311, 5.73, -1), (-129, 309, 8.12, -1), (-107, 307, 6.63, 1), (-87, 311, 8.41, 1))
-    ):
-        p.orb(middle, x, 187.5, y, r, 7.59, r * 0.94)
-        spiral, highlight = [], []
-        for j in range(30):
-            u = j / 29
-            a = 0.5 * pi + u * 2.42 * pi
-            d = r * (0.944 - 0.853 * u)
-            f = 192.45 + 2.51 * u
-            w = r * (0.329 - 0.196 * u)
+    for x, y, r, hand in ((-145, 311, 5.8, -1), (-129, 309, 8.2, -1), (-107, 307, 6.7, 1), (-87, 311, 8.4, 1)):
+        p.orb(middle, x, 187.4, y, r, 7.2, r * 0.94, 24)
+        spiral, highlight, gold_edge = [], [], []
+        for j in range(34):
+            u = j / 33
+            a = 0.5 * pi + u * 2.48 * pi
+            d = r * (0.94 - 0.85 * u)
+            f = 192.6 + 2.55 * u
+            w = r * (0.31 - 0.18 * u)
             spiral.append((x + hand * d * cos(a), f, y + d * sin(a), w))
-            highlight.append(
-                (x + hand * (d + 0.21 * w) * cos(a), f + 0.882 * w, y + (d + 0.21 * w) * sin(a), w * 0.246)
-            )
+            highlight.append((x + hand * (d + 0.22 * w) * cos(a), f + 0.84 * w, y + (d + 0.22 * w) * sin(a), w * 0.24))
+            gold_edge.append((x + hand * (d + 0.34 * w) * cos(a), f + 0.96 * w, y + (d + 0.34 * w) * sin(a), w * 0.13))
         p.cord(pale, spiral, n=2, sides=12)
         p.cord(lining, highlight, n=2, sides=7)
+        p.cord(rim_gold, gold_edge, n=2, sides=6)
     p.cord(
         pale,
         [
-            (-97, 191, 316, 2.02),
-            (-88, 192, 317, 3.63),
-            (-77, 189, 323, 2.77),
-            (-68, 186, 329, 1.96),
-            (-63, 182, 329, 0.24),
+            (-97, 191, 316, 2.0),
+            (-88, 192, 317, 3.6),
+            (-77, 189, 323, 2.8),
+            (-68, 186, 329, 1.9),
+            (-63, 182, 329, 0.25),
         ],
     )
     p.emit("日轮 · 层云")
@@ -998,41 +1409,31 @@ def front(x, t, delta=0):
 
 def costume():
     p = Sculpture()
-    volume(
-        p,
-        flesh,
-        [
-            (181, 5, 17, 21, 18),
-            (204, 7, 15, 31, 34),
-            (227, 9, 11, 32, 38),
-            (247, 9, 14, 34, 42),
-            (264, 9, 19, 32, 45),
-            (282, 9, 17, 38, 45),
-            (309, 7, 6, 37, 52),
-        ],
-    )
-    for x in (-1, 1):
-        p.cord(
-            flesh,
-            [
-                (10 + x * 27, 32, 209, 4.3),
-                (7 + x * 24, 42, 229, 4.7),
-                (9 + x * 18, 53, 248, 5.13),
-                (7 + x * 18, 55, 269, 4.3),
-                (5 + x * 24, 49, 287, 0.74),
-            ],
-        )
-    for y, w in ((239, 19), (251, 21), (266, 18)):
-        p.cord(
-            flesh,
-            [
-                (8 - w, 51, y - 4, 0.49),
-                (8 - w * 0.51, 55, y, 1.06),
-                (8, 56, y + 0.67, 1.23),
-                (8 + w * 0.74, 53, y - 0.91, 1.19),
-                (8 + w, 48, y - 4, 0.17),
-            ],
-        )
+    # Smooth anatomically sculpted neck replacing protruding vertical rods & stacked horizontal rings.
+    neck_rows = []
+    neck_profile = [
+        (181, 5.2, 17, 21.5, 19.0),
+        (202, 6.8, 15.2, 29.5, 32.5),
+        (224, 8.2, 12.2, 31.4, 36.8),
+        (244, 8.6, 14.5, 32.6, 40.5),
+        (264, 8.8, 18.2, 32.8, 43.2),
+        (284, 8.4, 16.5, 37.0, 44.2),
+        (309, 7.2, 6.5, 37.5, 51.0),
+    ]
+    for t, x, f, w, d in spline(neck_profile, 6):
+        row = []
+        fold_wave = 0.0
+        for z0 in (238.0, 250.5, 263.5):
+            fold_wave += 0.36 * exp(-((t - z0) / 2.2) ** 2)
+        for a in circle(96):
+            ca, sa = cos(a), sin(a)
+            # Soft integrated sternocleidomastoid muscle contour.
+            v_pos = abs(sa) - 0.16 - 0.48 * max(0.0, (272.0 - t) / 68.0)
+            scm = 1.45 * max(0.0, ca) * exp(-(v_pos / 0.22) ** 2)
+            crease = fold_wave * max(0.0, ca) ** 1.5
+            row.append((x + (w + scm + crease) * sa, f + (d + scm + crease) * ca, t))
+        neck_rows.append(row)
+    p.loft(neck_rows, flesh)
     p.emit("颈项")
     p = Sculpture()
     rows = []
@@ -1051,8 +1452,9 @@ def costume():
         t = 229 + (844 - 229) * i / 151
         a = min(j, 220 - j) * tau / 220
         if t < 448:
+            # Keep the crimson capelet draped harmoniously on the upper back too (eliminate hard flat brown band!).
             if a > 0.665:
-                return wine if t < 390 else dark
+                return wine if t < 428 else forest
             if t < 326:
                 return dark
             return lining
@@ -1230,19 +1632,19 @@ def streamers():
 
 
 def sleeves():
-    # The red sleeve is curved around the hidden raised forearm.
+    # Right shoulder sleeve smoothly tucked beneath the collar lapel so no jagged red seam cuts through.
     p = Sculpture()
     p.cord(
         wine,
         [
-            (-58, -4, 296, 42),
-            (-88, 18, 322, 48),
-            (-106, 39, 408, 44),
-            (-116, 75, 455, 39),
+            (-56, -8, 306, 34),
+            (-85, 16, 330, 42),
+            (-104, 39, 408, 42),
+            (-115, 75, 455, 39),
             (-114, 125, 408, 36),
             (-111, 165, 336, 33),
         ],
-        sides=52,
+        sides=56,
     )
 
     def ripples(a, t):
@@ -1458,99 +1860,95 @@ def sleeves():
 
 def gesture():
     p = Sculpture()
-    # Bare arm, narrowing across the wrist before it emerges from the broad pale cuff.
+    # Taper forearm cord cleanly inside the palm volume so no flat end-cap line crosses the wrist!
     p.cord(
         flesh,
         [
-            (50, 120, 372, 21),
-            (33, 139, 351, 20),
-            (19, 147, 336, 16.6),
-            (-0.1, 140, 321, 13.5),
-            (-5.6, 136, 304, 10.6),
-            (-5.3, 136, 286, 10.4),
+            (50, 120, 372, 20.5),
+            (33, 139, 351, 19.2),
+            (19, 147, 336, 15.6),
+            (0.0, 140, 321, 12.6),
+            (-5.0, 136.5, 304, 8.9),
+            (-5.4, 136.0, 286, 6.2),
         ],
-        sides=42,
+        sides=44,
+        ratio=0.86,
     )
+    # Smooth continuous wrist-to-palm transition (no sharp horizontal cutoff ring!).
     volume(
         p,
         flesh,
         [
-            (249, -4, 136, 5, 5),
-            (258, -6, 137, 15, 8),
-            (269, -6, 137, 16, 9),
-            (281, -6.2, 137, 12.56, 9.8),
-            (294, -5, 136, 10.4, 9.43),
-            (302, -5.7, 136, 9.6, 9.1),
+            (250, -4.5, 136, 5.2, 4.8),
+            (258, -6.0, 137, 13.6, 7.2),
+            (269, -6.2, 137, 14.5, 7.8),
+            (281, -6.0, 136.8, 11.4, 8.6),
+            (294, -5.5, 136.2, 9.7, 9.1),
+            (305, -5.2, 136.0, 8.8, 8.6),
+            (314, -4.2, 136.8, 6.2, 6.2),
         ],
     )
+    # Soft thenar pad tucked seamlessly into palm & thumb root.
+    p.orb(flesh, -9.8, 138.2, 275.5, 5.8, 4.2, 7.2, 20, -0.35)
 
     def digit(path, nail=None):
-        p.cord(flesh, path, n=7, sides=18)
+        p.cord(flesh, path, n=8, sides=20)
         if nail:
             x, f, h, rx, rt, slant = nail
-            p.orb(pigment_nail, x, f, h, rx, 0.72, rt, 16, slant)
+            p.orb(pigment_nail, x, f, h, rx, 0.42, rt, 16, slant)
 
-    pigment_nail = pigment("甲色", (0.612, 0.389, 0.313), 0.001)
+    pigment_nail = glazed_material("甲色", (0.565, 0.365, 0.295), rough=0.36, coat=0.26, coat_rough=0.22)
     digit(
         [
-            (-12, 138, 278, 6.91),
-            (-22, 142, 271, 5.26),
-            (-25, 144, 261, 4.11),
-            (-28, 146, 252, 3.49),
-            (-29, 146, 248, 2.01),
+            (-12.2, 138, 278, 6.2),
+            (-21.5, 141.8, 271, 4.7),
+            (-25.2, 144, 261, 3.7),
+            (-28.0, 146, 252, 3.05),
+            (-29.0, 146, 248.2, 1.65),
         ],
-        (-28.4, 149.28, 252.6, 2.21, 3.38, 0.71),
+        (-28.3, 148.6, 252.4, 1.85, 2.75, 0.65),
     )
     digit(
         [
-            (-7, 132, 264, 5.1),
-            (-7, 119, 245, 4.73),
-            (-10, 104, 234, 4.06),
-            (-13, 86, 227, 3.8),
-            (-16.6, 76, 221.8, 2.53),
-            (-16.68, 72, 221.7, 0.87),
+            (-7.0, 132, 264, 4.65),
+            (-7.0, 119, 245, 4.25),
+            (-10.0, 104, 234, 3.65),
+            (-13.0, 86, 227, 3.30),
+            (-16.5, 76, 221.8, 2.20),
+            (-16.65, 72, 221.7, 0.72),
         ]
     )
     digit(
         [
-            (-5, 143, 268, 5.28),
-            (-1, 148, 256, 4.38),
-            (-5.47, 151, 247.1, 4.4),
-            (-15, 153.5, 244.1, 3.87),
-            (-23.2, 153.2, 243.5, 3.02),
-            (-25.15, 152.3, 243.5, 1.38),
+            (-4.8, 143, 268, 4.80),
+            (-1.2, 147.8, 256, 3.95),
+            (-5.5, 150.8, 247.2, 3.78),
+            (-14.8, 153.2, 244.2, 3.30),
+            (-23.0, 153.0, 243.5, 2.55),
+            (-25.0, 152.2, 243.5, 1.15),
         ],
-        (-20.61, 156.32, 243.12, 3.33, 1.94, 0.45),
+        (-20.4, 155.3, 243.2, 2.65, 1.55, 0.42),
     )
     digit(
         [
-            (1.5, 140, 267.38, 4.97),
-            (3.1, 143, 253, 4.04),
-            (-0.6, 141, 241.55, 3.82),
-            (-4.54, 140, 234.85, 3.09),
-            (-5.2, 139, 233.2, 1.1),
+            (1.4, 140, 267.4, 4.55),
+            (3.0, 143, 253, 3.68),
+            (-0.6, 141, 241.6, 3.38),
+            (-4.4, 140, 234.9, 2.68),
+            (-5.1, 139, 233.3, 0.95),
         ],
-        (-3.5, 143, 236.7, 2.05, 2.81, 0.93),
+        (-3.4, 142.3, 236.5, 1.65, 2.25, 0.85),
     )
     digit(
         [
-            (5.53, 133.71, 270, 4.2),
-            (9.7, 136, 258.4, 3.6),
-            (9.1, 134, 247.2, 3.17),
-            (6.9, 132.2, 239, 2.91),
-            (6.07, 131.24, 237.21, 1.27),
+            (5.5, 133.8, 270, 3.88),
+            (9.6, 136, 258.4, 3.28),
+            (9.0, 134, 247.2, 2.82),
+            (6.9, 132.2, 239.2, 2.50),
+            (6.1, 131.3, 237.3, 1.05),
         ],
-        (7.43, 135.4, 240.77, 1.82, 2.53, 0.52),
+        (7.35, 134.6, 240.5, 1.48, 2.05, 0.48),
     )
-    for i in range(3):
-        p.cord(
-            lid,
-            [
-                (-12, 145, 284 + i * 1.9, 0.11),
-                (-6, 146.8, 285 + i * 1.9, 0.23),
-                (1, 145, 284 + i * 1.88, 0.08),
-            ],
-        )
     p.emit("左手 · 指抵颏下")
 
 
@@ -1602,7 +2000,7 @@ def photography():
     studio_world(scene, strength=0.97)
     # The curved sweep keeps the horizon out of the portrait.
     ground = bpy.data.materials.new("中性暖灰 · 无缝背景")
-    ground.use_nodes = True
+    _ensure_nodes(ground)
     ground.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value = (
         0.289,
         0.282,

@@ -29,7 +29,8 @@ python run_all.py --list
 - [The Linked Geometries of the Roman Pantheon and Hadrian’s Serapeum in Tivoli, Part I](https://doi.org/10.1007/s00004-025-00843-x) 的图 3 和平面讨论提供柱位、圆厅分区与五圈各 28 格的依据。不同研究中柱心、墙面和设计圆的直径各有基准，本作采用上列机构公布的内径。每格以球面坐标逐层退进，天窗从内壁贯通屋面。
 - [The Pantheon: From Antiquity to the Present，导论](https://api.pageplace.de/preview/DT0400.9781316121054_A24851427/preview-9781316121054_A24851427.pdf#page=39)记载 10 罗马尺见方的石板和 3 尺宽的分隔带。按每尺 0.296 米折算，以中央圆盘为起点铺设，石种和纹路位置作艺术配置。
 - [Davies、Hemsoll、Wilson Jones，The Pantheon: Triumph of Rome or Triumph of Compromise?](https://moodle2.units.it/pluginfile.php/392819/mod_folder/content/0/Pantheon-Triumph%20of%20Rome%20or%20Triumph%20of%20compromise%20%281987-Davies-Hemsoll-Wilson%20Jones%29.pdf)讨论门廊、后方较高山花和筒墙檐线的关系。[柱身研究](https://www.topoi.org/wp-content/uploads/2014/07/Decoding-the-Pantheon-Columns.pdf)提供柱身收分参照。模型按前排灰、内排粉的方式分组，没有逐柱复原历代更替。门廊主铭文写作 `M·AGRIPPA·L·F·COS·TERTIVM·FECIT`，下方两行修缮题记参考 [CIL VI 896 释文](https://www.livius.org/pictures/italy/rome/rome-pantheon/pantheon-03-facade)，采用规整分词和自绘几何字形。
+- 建筑细部另参照 Mark Wilson Jones，《Principles of Roman Architecture》（Yale University Press，2000）、William L. MacDonald，《The Pantheon: Design, Meaning, and Progeny》（Harvard University Press，1976；2002 修订版）与 Kjeld de Fine Licht，《The Rotunda in Rome: A Study of Hadrian’s Pantheon》（Copenhagen，1968），据此完善山花橡叶花环与雄鹰锚孔布局、门廊两侧半圆壁龛（大理石护壁、叠层券脸、凹格半穹与雕像基座）、过渡体砖墙与檐线、筒墙双圈砖砌卸荷拱与带铜格栅通气窗、铅皮穹顶接缝与顶孔青铜压环、屋面陶制平瓦与筒瓦（tegulae / imbrices）、以及 1757 年 Paolo Posi 风格阁楼窗与室内 24 槽凹槽柱身。
 
-凹格的退深与边框曲线、屋面接缝、卸荷拱分砖、柱头叶片和山花锚孔均为观察后的拟写。阁楼层局部考古复原段、墙内通道和地下部分从略。小神龛、主祭坛、两侧石像剪影及半穹花饰作空间与材质概括，未逐件复制其中的画像、雕像、墓葬或宗教器物。排水孔、部分外墙小窗为表面细节。广场只留中性地面。光斑由真实开孔和定向光产生，另设反射补光，未按某个日期推算日照。
+凹格的退深与边框曲线、屋面接缝、卸荷拱分砖、柱头叶片、侧龛饰面和山花锚孔均为观察与文献后的拟写。阁楼层局部考古复原段、墙内通道和地下部分从略。小神龛、主祭坛、两侧大理石立像及半穹花饰作空间与材质概括，未逐件复制其中的画像、雕像、墓葬或宗教器物。排水孔、部分外墙小窗为表面细节。台基外围以低矮石灰华踏步与程序化玄武岩碎石广场（sampietrini）渐隐至中性棚拍地平线。光斑由真实开孔和定向光产生，另设反射补光，未按某个日期推算日照。
 
 全部网格、铭文字形和材质由脚本生成，未嵌入外部照片、字体或扫描数据。源码遵循仓库 MIT 许可。
