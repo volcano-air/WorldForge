@@ -963,13 +963,16 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
 
 
 def _fit_glb(path, limit):
-    """Only retry texture encoding, never mesh/Draco. Input is Blender's single-buffer GLB."""
-    if limit <= 0:
-        raise ValueError("仅离线页面资源已超出 HTML 预算，保留旧成品")
+    """Only retry texture encoding, never mesh/Draco. Input is Blender's single-buffer GLB.
+    Over-budget outputs emit a soft warning and keep the smallest valid GLB rather than failing.
+    """
     raw = path.read_bytes()
     magic, version, size, json_len, kind = struct.unpack_from("<4sIII4s", raw)
     if (magic, version, size, kind) != (b"glTF", 2, len(raw), b"JSON"):
         raise ValueError("GLB 文件头或长度异常")
+    if limit <= 0:
+        print("  [软上限提示] 离线页面资源已超出目标预算，保留原画质纹理继续导出", flush=True)
+        return raw
     if size <= limit:
         return raw
     json_end = 20 + json_len
@@ -986,7 +989,8 @@ def _fit_glb(path, limit):
     images = {im["bufferView"]: sources[im["name"]] for im in doc.get("images", [])
               if im.get("mimeType") == "image/webp" and im.get("name") in sources}
     if len(raw) - sum(views[i]["byteLength"] for i in images) >= limit:
-        raise ValueError("仅几何或不可压缩数据已超出 HTML 预算，保留旧成品")
+        print("  [软上限提示] 几何或不可压缩数据已超出目标预算，保留原画质纹理继续导出", flush=True)
+        return raw
 
     # Always encode from the source maps. Keep all other buffer views byte-identical.
     binary = memoryview(raw)[json_end + 8:]
@@ -1000,6 +1004,7 @@ def _fit_glb(path, limit):
         end = start + view["byteLength"]
     original = [v.copy() for v in views]
     tmp = path.with_suffix(".webp")
+    best = raw
     for quality in (92, 88, 82, 74):
         buf = bytearray()
         cursor = 0
@@ -1029,12 +1034,17 @@ def _fit_glb(path, limit):
         meta += b" " * (-len(meta) % 4)
         size = 28 + len(meta) + len(buf)
         print(f"  WebP q={quality}: {size / 2**20:.2f} MiB", flush=True)
+        encoded = b"".join((struct.pack("<4sIII4s", b"glTF", 2, size, len(meta), b"JSON"),
+                            meta, struct.pack("<I4s", len(buf), b"BIN\0"), buf))
+        if size < len(best):
+            best = encoded
         if size <= limit:
-            encoded = b"".join((struct.pack("<4sIII4s", b"glTF", 2, size, len(meta), b"JSON"),
-                                meta, struct.pack("<I4s", len(buf), b"BIN\0"), buf))
             path.write_bytes(encoded)
             return encoded
-    raise ValueError("WebP 重压缩后仍超出 HTML 预算，保留旧成品")
+    if len(best) < len(raw):
+        path.write_bytes(best)
+    print(f"  [软上限提示] 已压至最小 {len(best) / 2**20:.2f} MiB，仍高于目标预算（继续输出成品）", flush=True)
+    return best
 
 
 def _check_offline_files(include_draco):

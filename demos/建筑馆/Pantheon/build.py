@@ -18,7 +18,7 @@ from run_demos import run_demo
 TITLE = 'Pantheon'
 MODE = 'architecture'
 VARIANTS = [{'stem': 'Pantheon', 'subtitle': ''}]
-EXTRA_OPTS = {'target_verts': 480000, 'bake_strategy': 'per_mat_tiles', 'tile_res': 256, 'tile_uv_scale': 0.25, 'tile_sample_span': 2.5, 'max_dim_cutoff': 120.0, 'use_draco': True, 'max_html_mb': 15.0}
+EXTRA_OPTS = {'target_verts': 480000, 'bake_strategy': 'per_mat_tiles', 'tile_res': 256, 'tile_uv_scale': 0.25, 'tile_sample_span': 2.5, 'max_dim_cutoff': 120.0, 'use_draco': True, 'max_html_mb': 25.0}
 
 
 def main():
