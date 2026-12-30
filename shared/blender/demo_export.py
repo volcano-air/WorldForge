@@ -1460,6 +1460,23 @@ def _write_html(
     .sep { margin: 0; }
     .hint { letter-spacing: normal; max-width: 94vw; white-space: normal; text-align: center; }
   }
+  @media (pointer: coarse) {
+    .fly-only { display: none; }
+  }
+  .reticle {
+    position: fixed; left: 50%; top: 50%; width: 4px; height: 4px;
+    border-radius: 50%; transform: translate(-50%, -50%);
+    pointer-events: none; z-index: 15; opacity: 0;
+    transition: opacity 0.18s ease;
+    background: rgba(31, 29, 25, 0.58);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72);
+  }
+  body.theme-dark .reticle {
+    background: rgba(255, 248, 234, 0.78);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.60);
+  }
+  body.pointer-locked .reticle { opacity: 1; }
+  body.pointer-locked canvas { cursor: none; }
   .loading.hidden { opacity: 0; pointer-events: none; }
 </style>
 <script type="importmap">
@@ -1467,14 +1484,17 @@ __IMPORTMAP__
 </script>
 </head>
 <body>
+  <div class="reticle" aria-hidden="true"></div>
   <div class="placard ui-el">
     <h1>__TITLE__</h1>
     __SUB_HTML__
   </div>
   <div class="controls-wrap ui-el">
-    <div class="hint" id="hint">左键旋转 · Ctrl+左键 / 右键平移 · 滚轮缩放 · 双击复位 · H 显隐</div>
+    <div class="hint" id="hint">左键旋转 · Ctrl+左键 / 右键平移 · 滚轮缩放 · 双击复位 · F 漫游 · H 显隐</div>
     <div class="dock" role="toolbar" aria-label="展品控制">
       <button class="btn" id="btnInterior" title="放开近距限制并启用光标缩放，可自由平移穿入查看内部">允许穿入</button>
+      <div class="sep fly-only"></div>
+      <button class="btn fly-only" id="btnFly" aria-pressed="false" title="第一人称飞行视角 (按 F 切换)：点击锁鼠标转头 · WASD/方向键移动 · 空格/E/Q/C 升降 · Shift 冲刺 · 滚轮调速（进建筑自动降速）">漫游</button>
       <div class="sep"></div>
       <button class="btn" id="btnBg" title="切换背景预设 (暖灰 / 纯白 / 浅灰 / 深灰 / 玄黑)"><span class="bg-dot" id="bgDot" style="background:#dcd7cd"></span><span id="bgLabel">暖灰</span></button>
       <div class="sep"></div>
@@ -1526,12 +1546,15 @@ __IMPORTMAP__
     const loadingEl = document.getElementById('loading');
     const hintEl = document.getElementById('hint');
     const btnInterior = document.getElementById('btnInterior');
+    const btnFly = document.getElementById('btnFly');
     const btnReset = document.getElementById('btnReset');
     const btnHideUI = document.getElementById('btnHideUI');
     const btnShowUI = document.getElementById('btnShowUI');
-    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
-      hintEl.textContent = '单指旋转 · 双指平移缩放 · 双击复位';
-    }
+    const IS_COARSE = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    const ORBIT_HINT = IS_COARSE
+      ? '单指旋转 · 双指平移缩放 · 双击复位'
+      : '左键旋转 · Ctrl+左键 / 右键平移 · 滚轮缩放 · 双击复位 · F 漫游 · H 显隐';
+    hintEl.textContent = ORBIT_HINT;
 
     const b64ToAB = b64 => {
       const bin = atob(b64);
@@ -1585,6 +1608,27 @@ __IMPORTMAP__
     controls.update();
 
     let allowInterior = false;
+    let flyMode = false;
+    let isPointerLocked = false;
+    let flyYaw = 0;
+    let flyPitch = 0;
+    let flyDragging = false;
+    let flyLastX = 0;
+    let flyLastY = 0;
+    let flyDownX = 0;
+    let flyDownY = 0;
+    let flyBaseSpeed = 1.0;
+    let flySpeedScale = 1.0;
+    let flyDiag = 1.0;
+    let flyRaf = 0;
+    let flyLastTime = 0;
+    const FLY_SENS = 0.0018;
+    const flyKeys = new Set();
+    const flyVel = new THREE.Vector3();
+    const flyFwd = new THREE.Vector3();
+    const flyRight = new THREE.Vector3();
+    const flyMove = new THREE.Vector3();
+    const flyEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     let safeBox = null;
     let dynamicMinDist = SAFE_MIN_DIST;
 
@@ -1623,6 +1667,7 @@ __IMPORTMAP__
       camera.updateProjectionMatrix();
     }
     function setInteriorMode(on) {
+      if (!on && flyMode) setFlyMode(false);
       allowInterior = on;
       btnInterior.setAttribute('aria-pressed', String(on));
       btnInterior.classList.toggle('active', on);
@@ -1643,12 +1688,118 @@ __IMPORTMAP__
         enforceExteriorBoundary();
       }
       camera.updateProjectionMatrix();
-      controls.update();
+      if (!flyMode) controls.update();
       enforceExteriorBoundary();
       invalidate();
     }
 
+    function updateFlyHint() {
+      if (!flyMode) { hintEl.textContent = ORBIT_HINT; return; }
+      const spd = flySpeedScale.toFixed(1) + '×';
+      hintEl.textContent = isPointerLocked
+        ? `第一人称视角 · WASD 移动 · 空格/Q 升降 · Shift 加速 · 滚轮调速 (${spd}) · Esc 解锁`
+        : `WASD/方向键 移动 · E/Q 升降 · Shift 加速 · 点击锁鼠标 / 拖转 · 滚轮调速 (${spd}) · F 退出`;
+    }
+    function lockFlyPointer() {
+      if (!flyMode || IS_COARSE || !renderer.domElement.requestPointerLock) return;
+      try {
+        const res = renderer.domElement.requestPointerLock();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch (_) {}
+    }
+    function unlockFlyPointer() {
+      try {
+        if (document.pointerLockElement === renderer.domElement && document.exitPointerLock) {
+          document.exitPointerLock();
+        }
+      } catch (_) {}
+    }
+    function setFlyMode(on) {
+      if (on === flyMode) return;
+      flyMode = on;
+      if (btnFly) {
+        btnFly.setAttribute('aria-pressed', String(on));
+        btnFly.classList.toggle('active', on);
+      }
+      flyKeys.clear();
+      flyVel.set(0, 0, 0);
+      flyDragging = false;
+      if (flyRaf) { cancelAnimationFrame(flyRaf); flyRaf = 0; }
+      if (on) {
+        if (!allowInterior) setInteriorMode(true);
+        controls.enabled = false;
+        camera.getWorldDirection(flyFwd);
+        flyEuler.setFromQuaternion(camera.quaternion, 'YXZ');
+        flyPitch = THREE.MathUtils.clamp(flyEuler.x, -1.55, 1.55);
+        flyYaw = flyEuler.y;
+        camera.rotation.order = 'YXZ';
+        camera.rotation.set(flyPitch, flyYaw, 0);
+      } else {
+        unlockFlyPointer();
+        camera.getWorldDirection(flyFwd).normalize();
+        const anchorDist = Math.max(0.25, Math.min(flyBaseSpeed * 4.5, bounds ? flyDiag * 0.45 : 8.0));
+        controls.target.copy(camera.position).addScaledVector(flyFwd, anchorDist);
+        controls.enabled = true;
+        controls.enableDamping = false;
+        controls.update();
+        controls.enableDamping = true;
+      }
+      updateFlyHint();
+      invalidate();
+    }
+
+    const FLY_CODES = new Set([
+      'KeyW', 'KeyA', 'KeyS', 'KeyD',
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+      'KeyQ', 'KeyE', 'Space', 'KeyC',
+    ]);
+    function startFlyLoop() {
+      if (flyRaf || !flyMode) return;
+      flyLastTime = performance.now();
+      const step = now => {
+        flyRaf = 0;
+        if (!flyMode) return;
+        const dt = Math.min(0.05, Math.max(0.001, (now - flyLastTime) / 1000));
+        flyLastTime = now;
+        let f = 0, r = 0, u = 0;
+        if (flyKeys.has('KeyW') || flyKeys.has('ArrowUp')) f += 1;
+        if (flyKeys.has('KeyS') || flyKeys.has('ArrowDown')) f -= 1;
+        if (flyKeys.has('KeyD') || flyKeys.has('ArrowRight')) r += 1;
+        if (flyKeys.has('KeyA') || flyKeys.has('ArrowLeft')) r -= 1;
+        if (flyKeys.has('KeyE') || flyKeys.has('Space')) u += 1;
+        if (flyKeys.has('KeyQ') || flyKeys.has('KeyC')) u -= 1;
+        flyMove.set(0, 0, 0);
+        if (f !== 0 || r !== 0) {
+          camera.getWorldDirection(flyFwd).normalize();
+          flyRight.crossVectors(flyFwd, THREE.Object3D.DEFAULT_UP);
+          if (flyRight.lengthSq() < 1e-6) flyRight.set(1, 0, 0);
+          else flyRight.normalize();
+          flyMove.addScaledVector(flyFwd, f).addScaledVector(flyRight, r);
+        }
+        if (u !== 0) flyMove.y += u;
+        if (flyMove.lengthSq() > 1e-6) flyMove.normalize();
+        const boost = (flyKeys.has('ShiftLeft') || flyKeys.has('ShiftRight')) ? 3.0 : 1.0;
+        const indoor = bounds && flyDiag > 5 && bounds.containsPoint(camera.position);
+        const indoorFactor = indoor ? 0.38 : 1.0;
+        const targetVel = flyMove.multiplyScalar(flyBaseSpeed * flySpeedScale * indoorFactor * boost);
+        const alpha = 1.0 - Math.exp(-dt * 12.0);
+        flyVel.lerp(targetVel, alpha);
+        if (flyVel.lengthSq() > 1e-10) {
+          camera.position.addScaledVector(flyVel, dt);
+          renderer.render(scene, camera);
+        }
+        if (flyKeys.size > 0 || flyVel.lengthSq() > 1e-6) {
+          flyRaf = requestAnimationFrame(step);
+        } else {
+          flyVel.set(0, 0, 0);
+        }
+      };
+      flyRaf = requestAnimationFrame(step);
+    }
+
     function resetView() {
+      flySpeedScale = 1.0;
+      if (flyMode) setFlyMode(false);
       controls.enableDamping = false;
       controls.update();
       controls.enableDamping = true;
@@ -1686,13 +1837,100 @@ __IMPORTMAP__
     }
     btnBg.addEventListener('click', () => applyBg(bgIdx + 1));
     btnInterior.addEventListener('click', () => setInteriorMode(!allowInterior));
+    if (btnFly) btnFly.addEventListener('click', () => {
+      const next = !flyMode;
+      setFlyMode(next);
+      btnFly.blur();
+      if (next) lockFlyPointer();
+    });
+    document.addEventListener('pointerlockchange', () => {
+      isPointerLocked = (document.pointerLockElement === renderer.domElement);
+      document.body.classList.toggle('pointer-locked', isPointerLocked);
+      flyDragging = false;
+      updateFlyHint();
+    });
     btnReset.addEventListener('click', resetView);
     btnHideUI.addEventListener('click', () => setUIHidden(true));
     btnShowUI.addEventListener('click', () => setUIHidden(false));
     window.addEventListener('keydown', e => {
-      if (e.key === 'h' || e.key === 'H') setUIHidden(!document.body.classList.contains('ui-hidden'));
-      else if (e.key === 'Escape' && document.body.classList.contains('ui-hidden')) setUIHidden(false);
+      if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      if (e.key === 'h' || e.key === 'H') { setUIHidden(!document.body.classList.contains('ui-hidden')); return; }
+      if (e.key === 'Escape') {
+        if (document.body.classList.contains('ui-hidden')) setUIHidden(false);
+        else if (flyMode) setFlyMode(false);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.code === 'KeyF') { e.preventDefault(); setFlyMode(!flyMode); return; }
+        if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+          if (flyMode) flyKeys.add(e.code);
+          return;
+        }
+        const isSpaceOrC = e.code === 'Space' || e.code === 'KeyC';
+        if (FLY_CODES.has(e.code) && (!isSpaceOrC || flyMode)) {
+          e.preventDefault();
+          if (!flyMode) setFlyMode(true);
+          flyKeys.add(e.code);
+          startFlyLoop();
+        }
+      }
     });
+    window.addEventListener('keyup', e => {
+      flyKeys.delete(e.code);
+    });
+    window.addEventListener('blur', () => {
+      flyKeys.clear();
+      flyDragging = false;
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { flyKeys.clear(); flyDragging = false; }
+    });
+    renderer.domElement.addEventListener('pointerdown', e => {
+      if (flyMode && !isPointerLocked && e.isPrimary && e.pointerType !== 'touch' && e.button === 0) {
+        flyDragging = true;
+        flyDownX = flyLastX = e.clientX;
+        flyDownY = flyLastY = e.clientY;
+        try { renderer.domElement.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+    });
+    renderer.domElement.addEventListener('pointermove', e => {
+      if (!flyMode) return;
+      let dx = 0, dy = 0;
+      if (isPointerLocked) {
+        dx = e.movementX || 0;
+        dy = e.movementY || 0;
+        if (Math.abs(dx) > 250 || Math.abs(dy) > 250) return;
+      } else if (flyDragging) {
+        dx = e.clientX - flyLastX;
+        dy = e.clientY - flyLastY;
+        flyLastX = e.clientX;
+        flyLastY = e.clientY;
+      } else {
+        return;
+      }
+      flyYaw -= dx * FLY_SENS;
+      flyPitch = THREE.MathUtils.clamp(flyPitch - dy * FLY_SENS, -1.55, 1.55);
+      camera.rotation.set(flyPitch, flyYaw, 0, 'YXZ');
+      invalidate();
+    });
+    const endFlyDrag = e => {
+      if (!flyDragging) return;
+      flyDragging = false;
+      const moved = Math.hypot(e.clientX - flyDownX, e.clientY - flyDownY);
+      try { renderer.domElement.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (flyMode && !isPointerLocked && e.type === 'pointerup' && moved < 6) {
+        lockFlyPointer();
+      }
+    };
+    renderer.domElement.addEventListener('pointerup', endFlyDrag);
+    renderer.domElement.addEventListener('pointercancel', endFlyDrag);
+    renderer.domElement.addEventListener('wheel', e => {
+      if (!flyMode) return;
+      e.preventDefault();
+      e.stopPropagation();
+      flySpeedScale = THREE.MathUtils.clamp(flySpeedScale * (e.deltaY < 0 ? 1.12 : 1 / 1.12), 0.15, 4.0);
+      updateFlyHint();
+    }, { passive: false, capture: true });
     renderer.domElement.addEventListener('dblclick', resetView);
     let tap, lastTap;
     const near = (a,b) => Math.hypot(a.clientX-b.clientX, a.clientY-b.clientY) < 22;
@@ -1715,8 +1953,10 @@ __IMPORTMAP__
       pending = true;
       requestAnimationFrame(() => {
         pending = false;
-        controls.update();
-        enforceExteriorBoundary();
+        if (!flyMode) {
+          controls.update();
+          enforceExteriorBoundary();
+        }
         renderer.render(scene, camera);
       });
     }
@@ -1826,6 +2066,8 @@ __IMPORTMAP__
       fitHome(rawBox);
       resetView();
       const sz = rawBox.getSize(new THREE.Vector3());
+      flyDiag = sz.length();
+      flyBaseSpeed = Math.max(0.18, Math.min(flyDiag * 0.08, 6.0));
       if (sun) {
         const { center, radius } = rawBox.getBoundingSphere(new THREE.Sphere());
         const sd = radius * 1.04;
