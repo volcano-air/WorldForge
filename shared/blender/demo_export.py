@@ -877,9 +877,24 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
             sample = _swatch_material(orig_mat, uv_scale)
             swatch.data.materials.append(sample)
 
-            px_col = _bake_surface_map(swatch, [sample], tile_res, tile_res, samples=1, margin=0)
-            px_rm = _bake_surface_map(swatch, [sample], tile_res, tile_res, samples=1, margin=0, packed=True)
             bs = next((n for n in orig_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            simple_bsdf = bool(bs and all(n.type not in ("MIX_SHADER", "ADD_SHADER", "EMISSION") for n in orig_mat.node_tree.nodes))
+            has_unlinked_col = bool(simple_bsdf and not bs.inputs["Base Color"].is_linked)
+            if has_unlinked_col:
+                c0 = tuple(bs.inputs["Base Color"].default_value)[:3]
+                px_col = np.array([[(*c0, 1.0)]], dtype=np.float32)
+                px_col.setflags(write=False)
+            else:
+                px_col = _bake_surface_map(swatch, [sample], tile_res, tile_res, samples=1, margin=0)
+
+            has_unlinked_rm = bool(simple_bsdf and not bs.inputs["Roughness"].is_linked and not bs.inputs["Metallic"].is_linked)
+            if has_unlinked_rm:
+                r0 = float(bs.inputs["Roughness"].default_value)
+                m0 = float(bs.inputs["Metallic"].default_value)
+                px_rm = np.array([[[1.0, r0, m0, 1.0]]], dtype=np.float32)
+                px_rm.setflags(write=False)
+            else:
+                px_rm = _bake_surface_map(swatch, [sample], tile_res, tile_res, samples=1, margin=0, packed=True)
             px_nrm = None
             if bs and bs.inputs["Normal"].is_linked:
                 px_nrm, _ = _bake_normal_and_ao(swatch, [sample], tile_res, tile_res, margin=0, ao_samples=1, bake_ao=False)
@@ -960,6 +975,181 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
         for slot in o.material_slots:
             if slot.material in rebuilt:
                 slot.material = rebuilt[slot.material]
+
+
+def _bake_vertex_ao(objs, ao_distance, ao_samples=8, render_samples=1, attr_name="_wf_ao"):
+    """Bake real Cycles raytraced ambient occlusion into corner COLOR_0 via one merged CPU proxy.
+    One BVH + one bake call avoids per-object Cycles/OptiX recompilation (hundreds of times faster).
+    Shared mesh datablocks bake once from a representative instance while all instances occlude.
+    """
+    scene = bpy.context.scene
+    trans_objs = {
+        o for o in objs
+        if any(s.material and _is_transmissive_mat(s.material) for s in o.material_slots)
+    }
+    solid_objs = [o for o in objs if o not in trans_objs]
+    if not solid_objs:
+        return False
+
+    seen_data = set()
+    bake_targets = []
+    for o in solid_objs:
+        if o.data in seen_data or not o.data.polygons:
+            continue
+        seen_data.add(o.data)
+        bake_targets.append(o)
+
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    saved_backend = prefs.compute_device_type
+    saved_device = scene.cycles.device
+    saved_samples = scene.cycles.samples
+    saved_denoise = scene.cycles.use_denoising
+    saved_margin = scene.render.bake.margin
+    saved_hide = {o: o.hide_render for o in trans_objs}
+    for o in bake_targets:
+        saved_hide[o] = o.hide_render
+
+    ao_mat = bpy.data.materials.new("_wf_ao_bake_mat")
+    ao_mat.use_nodes = True
+    nt = ao_mat.node_tree
+    nt.nodes.clear()
+    n_ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    n_ao.samples = ao_samples
+    n_ao.inside = False
+    n_ao.only_local = False
+    n_ao.inputs["Distance"].default_value = float(ao_distance)
+    n_em = nt.nodes.new("ShaderNodeEmission")
+    n_out = nt.nodes.new("ShaderNodeOutputMaterial")
+    nt.links.new(n_ao.outputs["AO"], n_em.inputs["Color"])
+    nt.links.new(n_em.outputs["Emission"], n_out.inputs["Surface"])
+
+    copies = []
+    copy_names = []
+    joined = None
+    t0 = time.monotonic()
+    total_verts = sum(len(o.data.vertices) for o in bake_targets)
+    print(f"  VERTEX AO BAKE: targets={len(bake_targets)}/{len(solid_objs)} verts={total_verts:,} dist={ao_distance:.2f} ao_spp={ao_samples}", flush=True)
+    try:
+        for o in trans_objs:
+            o.hide_render = True
+        for idx, o in enumerate(bake_targets):
+            cp = o.copy()
+            cp.data = o.data.copy()
+            cp.parent = None
+            cp.matrix_world = o.matrix_world.copy()
+            # Keep exact mapping back to (object index, original vertex index) regardless of join order
+            d = cp.data
+            n_v = len(d.vertices)
+            for a_nm in list(d.color_attributes.keys()):
+                d.color_attributes.remove(d.color_attributes[a_nm])
+            for a_nm in ("_wf_oid", "_wf_lid"):
+                old_i = d.attributes.get(a_nm)
+                if old_i is not None:
+                    d.attributes.remove(old_i)
+            oid_a = d.attributes.new("_wf_oid", "INT", "POINT")
+            lid_a = d.attributes.new("_wf_lid", "INT", "POINT")
+            oid_a.data.foreach_set("value", np.full(n_v, idx, dtype=np.int32))
+            lid_a.data.foreach_set("value", np.arange(n_v, dtype=np.int32))
+            attr = d.color_attributes.new(name=attr_name, type="FLOAT_COLOR", domain="POINT")
+            d.color_attributes.active_color = attr
+            d.color_attributes.render_color_index = list(d.color_attributes).index(attr)
+            d.materials.clear()
+            d.materials.append(ao_mat)
+            d.polygons.foreach_set("material_index", np.zeros(len(d.polygons), dtype=np.int32))
+            cp.hide_render = False
+            scene.collection.objects.link(cp)
+            copies.append(cp)
+            copy_names.append(cp.name)
+            o.hide_render = True
+
+        bpy.ops.object.select_all(action="DESELECT")
+        for cp in copies:
+            cp.select_set(True)
+        bpy.context.view_layer.objects.active = copies[0]
+        if len(copies) > 1:
+            _require_finished(bpy.ops.object.join(), "合并 AO 烘焙代理")
+        joined = bpy.context.view_layer.objects.active
+
+        prefs.compute_device_type = "NONE"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = render_samples
+        scene.cycles.use_denoising = False
+        scene.render.bake.margin = 0
+        _require_finished(
+            bpy.ops.object.bake(type="EMIT", target="VERTEX_COLORS", use_clear=True),
+            "顶点 AO 烘焙",
+        )
+
+        jd = joined.data
+        n_all = len(jd.vertices)
+        oids = np.empty(n_all, dtype=np.int32)
+        lids = np.empty(n_all, dtype=np.int32)
+        cols = np.empty(n_all * 4, dtype=np.float32)
+        jd.attributes["_wf_oid"].data.foreach_get("value", oids)
+        jd.attributes["_wf_lid"].data.foreach_get("value", lids)
+        jd.color_attributes[attr_name].data.foreach_get("color", cols)
+        cols = cols.reshape(n_all, 4)
+
+        order = np.argsort(oids, kind="stable")
+        oids_s, lids_s, cols_s = oids[order], lids[order], cols[order]
+        splits = np.searchsorted(oids_s, np.arange(len(bake_targets) + 1))
+        for idx, o in enumerate(bake_targets):
+            d = o.data
+            old = d.color_attributes.get(attr_name)
+            if old is not None:
+                d.color_attributes.remove(old)
+            attr = d.color_attributes.new(name=attr_name, type="FLOAT_COLOR", domain="POINT")
+            d.color_attributes.active_color = attr
+            d.color_attributes.render_color_index = list(d.color_attributes).index(attr)
+            out_arr = np.ones((len(d.vertices), 4), dtype=np.float32)
+            s0, s1 = splits[idx], splits[idx + 1]
+            if s1 > s0:
+                ao_vals = np.clip(np.nan_to_num(cols_s[s0:s1, 0], nan=1.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
+                li = lids_s[s0:s1]
+                out_arr[li, 0] = ao_vals
+                out_arr[li, 1] = ao_vals
+                out_arr[li, 2] = ao_vals
+            attr.data.foreach_set("color", out_arr.ravel())
+
+        for o in trans_objs:
+            d = o.data
+            if d in seen_data:
+                continue
+            seen_data.add(d)
+            if d.color_attributes.get(attr_name) is None:
+                attr = d.color_attributes.new(name=attr_name, type="FLOAT_COLOR", domain="POINT")
+                attr.data.foreach_set("color", np.ones(len(attr.data) * 4, dtype=np.float32))
+
+        v = np.clip(cols[:, 0], 0.0, 1.0)
+        print(f"  VERTEX AO DONE in {time.monotonic() - t0:.2f}s (p10={np.percentile(v, 10):.3f} med={np.median(v):.3f} p75={np.percentile(v, 75):.3f} p95={np.percentile(v, 95):.3f})", flush=True)
+        return True
+    finally:
+        if joined is not None:
+            try:
+                jname = joined.name
+            except ReferenceError:
+                jname = None
+            if jname and jname in bpy.data.objects:
+                jmesh = joined.data
+                bpy.data.objects.remove(joined, do_unlink=True)
+                if jmesh and jmesh.users == 0:
+                    bpy.data.meshes.remove(jmesh)
+        for cname in copy_names:
+            ob = bpy.data.objects.get(cname)
+            if ob is not None:
+                cmesh = ob.data
+                bpy.data.objects.remove(ob, do_unlink=True)
+                if cmesh and cmesh.users == 0:
+                    bpy.data.meshes.remove(cmesh)
+        for o, was_hidden in saved_hide.items():
+            if o.name in bpy.data.objects:
+                o.hide_render = was_hidden
+        prefs.compute_device_type = saved_backend
+        scene.cycles.device = saved_device
+        scene.cycles.samples = saved_samples
+        scene.cycles.use_denoising = saved_denoise
+        scene.render.bake.margin = saved_margin
+        bpy.data.materials.remove(ao_mat, do_unlink=True)
 
 
 def _fit_glb(path, limit):
@@ -1142,9 +1332,9 @@ def _write_html(
     const sun = new THREE.DirectionalLight(new THREE.Color(...sunlight.color), sunlight.energy);
     sun.position.set(...sunlight.direction).normalize();
     sun.castShadow = true;
-    const mapSize = Math.min(2048, renderer.capabilities.maxTextureSize);
+    const mapSize = Math.min(4096, renderer.capabilities.maxTextureSize);
     sun.shadow.mapSize.set(mapSize, mapSize);
-    sun.shadow.bias = -0.00025;
+    sun.shadow.bias = -0.00020;
     scene.add(sun, sun.target);"""
         if sun else "const sun = null;"
     )
@@ -1588,9 +1778,39 @@ __IMPORTMAP__
       gltf.scene.traverse(obj => {
         if (!obj.isMesh || !obj.material) return;
         const m = obj.material;
+        const hasVao = Boolean(obj.geometry && obj.geometry.attributes && obj.geometry.attributes.color);
         // Keep the authored sidedness. Closed volumes need a single entry face.
         if (m.transmission > 0 && m.thickness > 0) m.side = THREE.FrontSide;
-        m.onBeforeCompile = shader => { shader.uniforms.wfLUT = { value: lut }; };
+        if (hasVao) {
+          m.vertexColors = true;
+          m.customProgramCacheKey = () => 'wf_lut_vao';
+          m.onBeforeCompile = shader => {
+            shader.uniforms.wfLUT = { value: lut };
+            shader.fragmentShader = shader.fragmentShader
+              .replace('#include <color_fragment>', '')
+              .replace('#include <aomap_fragment>', `
+                #include <aomap_fragment>
+                #ifdef USE_COLOR
+                  float wfVao = clamp( vColor.r, 0.0, 1.0 );
+                  float wfOcc = mix( 0.20, 1.0, pow( wfVao, 0.85 ) );
+                  reflectedLight.indirectDiffuse *= wfOcc;
+                  #if defined( USE_CLEARCOAT )
+                    clearcoatSpecularIndirect *= wfOcc;
+                  #endif
+                  #if defined( USE_SHEEN )
+                    sheenSpecularIndirect *= wfOcc;
+                  #endif
+                  #if defined( USE_ENVMAP ) && defined( STANDARD )
+                    float wfDotNV = saturate( dot( geometryNormal, geometryViewDir ) );
+                    reflectedLight.indirectSpecular *= computeSpecularOcclusion( wfDotNV, wfOcc, material.roughness );
+                  #endif
+                #endif
+              `);
+          };
+        } else {
+          m.customProgramCacheKey = () => 'wf_lut';
+          m.onBeforeCompile = shader => { shader.uniforms.wfLUT = { value: lut }; };
+        }
         if (m.map) m.map.anisotropy = maxAniso;
         if (m.roughnessMap) m.roughnessMap.anisotropy = maxAniso;
         if (m.metalnessMap) m.metalnessMap.anisotropy = maxAniso;
@@ -1609,7 +1829,7 @@ __IMPORTMAP__
         sun.target.position.copy(center);
         sun.position.multiplyScalar(3 * sd).add(center);
         Object.assign(sun.shadow.camera, { left:-sd, right:sd, top:sd, bottom:-sd, near:sd, far:5*sd });
-        sun.shadow.normalBias = 3 * sd / sun.shadow.mapSize.x;
+        sun.shadow.normalBias = 1.6 * sd / sun.shadow.mapSize.x;
         renderer.shadowMap.autoUpdate = false;
         renderer.shadowMap.needsUpdate = true;
         sun.shadow.camera.updateProjectionMatrix();
@@ -1810,6 +2030,7 @@ def export_exhibit_html(
 
     # 3. Materials & baking strategy
     all_out = []
+    has_vertex_ao = False
     if bake_strategy == "per_mat_tiles":
         if target_verts and sum(len(o.data.vertices) for o in meshes) > target_verts:
             _decimate_to_budget(
@@ -1817,6 +2038,10 @@ def export_exhibit_html(
                 protect_keywords=("tamburo", "rotonda", "pared", "muro", "wall", "arc", "筒墙", "colonna", "abside", "avancorpo"),
             )
         _bake_material_tiles(meshes, work_dir, tile_res=tile_res, uv_scale=tile_uv_scale, sample_span=tile_sample_span)
+        pts_ao = np.array([np.array(o.matrix_world @ Vector(c)) for o in meshes for c in o.bound_box])
+        span_ao = float((pts_ao.max(axis=0) - pts_ao.min(axis=0)).max())
+        ao_dist = span_ao * (0.14 if mode == "architecture" else 0.28)
+        has_vertex_ao = _bake_vertex_ao(meshes, ao_distance=ao_dist, ao_samples=8, render_samples=1)
         all_out = meshes
     elif bake_strategy == "per_mat_fast":
         if mode == "architecture":
@@ -2000,6 +2225,15 @@ def export_exhibit_html(
         export_image_quality=95,
         export_yup=True,
     )
+    if has_vertex_ao:
+        export_kwargs.update(
+            export_vertex_color="NAME",
+            export_vertex_color_name="_wf_ao",
+            export_all_vertex_colors=False,
+            export_draco_color_quantization=10,
+        )
+    else:
+        export_kwargs.update(export_vertex_color="NONE", export_all_vertex_colors=False)
     if use_draco:
         export_kwargs.update(
             export_draco_mesh_compression_enable=True,
