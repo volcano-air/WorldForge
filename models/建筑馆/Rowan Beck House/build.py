@@ -30,15 +30,17 @@ rng = random.Random(1923)
 
 # Pigments specified as display sRGB. Texture coordinates stay in building metres.
 PALETTE = dict(
-    oak="925733", dark="482f25", wood="bd8554", cream="f1e4c8", brass="bd873d",
-    iron="353737", paper="f8efdb", linen="e1cda8", velvet="617459", blue="285457",
-    red="983f35", gold="d8a455", stone="c6b49a", slate="495052", china="ede8d7",
-    green="658043", leaf="304b2f", olive="8e9b53", grass="85915a", gravel="c5b18e",
-    rose="d05d68", lilac="9581ac", terracotta="aa5539", brick="9f5037", soil="554235",
-    glow="ffd196", mirror="bfc9c4", lime="f2e4c8", mortar="b19780", glass="9cbcc2",
-    russet="904333", fired="b36342", clinker="713f35", ochre="aa573c", lead="536064",
-    clay="8a4938", ember="994e35", plum="734238", tile="804332", reed="63756a",
-    sage="a5ad91", mist="bbc8c6", birch="e5cfa3", ground="a1a580")
+    oak="7c4727", dark="3d261d", wood="ad7546", cream="ece0c8", brass="c28b3e",
+    iron="2e3032", paper="efe5d2", linen="dfd0b4", velvet="53694e", blue="244d52",
+    red="8d372f", gold="d19d4f", stone="c5b398", slate="434a4d", china="ece6d6",
+    green="486431", leaf="294126", olive="6c7d3c", grass="687942", gravel="c2af8d",
+    rose="c64e5f", lilac="8970a8", terracotta="9e4a31", brick="95462f", soil="3e2e24",
+    glow="ffd196", mirror="bfc9c4", lime="ede2cc", mortar="a89680", glass="9cbcc2",
+    russet="82392b", fired="a85638", clinker="5c352d", ochre="9e4d34", lead="4b575b",
+    clay="7f4130", ember="c83c0c", ember_tile="8e442f", plum="663730", tile="783b2c", reed="4f6356",
+    sage="8b9678", mist="a5b4b1", birch="dec699", ground="7f8858",
+    petal_pk="d87d88", petal_cr="f2e8d4", stem="3e592d", charcoal="1e1917",
+    flame_in="ffb84a", flame_out="d94c10", terracotta_roof="8c412f")
 materials = {}
 
 
@@ -69,16 +71,26 @@ def material(name):
         link(bs.outputs[0], mix.inputs[1])
         link(clear.outputs[0], mix.inputs[2])
         link(mix.outputs[0], nodes.get("Material Output").inputs[0])
-    elif name == "glow":
+    elif name in ("glow", "flame_in", "flame_out", "ember"):
+        strength = dict(glow=3.4, flame_in=5.2, flame_out=2.8, ember=1.9)[name]
         setval("Emission Color", (*rgb, 1))
-        setval("Emission Strength", 3.4)
+        setval("Emission Strength", strength)
+        setval("Roughness", .65)
     elif name in ("brass", "iron", "mirror", "lead", "china"):
-        setval("Metallic", dict(brass=.87, iron=.64, mirror=1, lead=.54, china=0)[name])
-        setval("Roughness", dict(mirror=.08, china=.23, brass=.32).get(name, .51))
+        setval("Metallic", dict(brass=.90, iron=.68, mirror=1, lead=.58, china=0)[name])
+        setval("Roughness", dict(mirror=.06, china=.18, brass=.26).get(name, .46))
     else:
         is_wood = name in ("oak", "dark", "wood", "birch", "cream", "reed")
+        is_plaster = name in ("paper", "lime", "sage", "mist", "mortar")
+        is_foliage = name in ("leaf", "green", "olive", "stem")
+        is_lawn = name in ("grass", "ground")
         fabric = name in ("linen", "velvet", "blue", "red", "gold")
-        scale = 3.6 if is_wood else (2.4 if name in ("grass", "ground") else 10)
+        scale = 3.8 if is_wood else (0.55 if is_lawn else (18 if is_plaster else (14 if is_foliage else 11)))
+        setval("Roughness", .40 if is_wood else (.92 if is_foliage or is_lawn else (.84 if is_plaster else (.88 if fabric else .76))))
+        if is_foliage:
+            setval("Specular IOR Level", .24)
+            if "Subsurface Weight" in bs.inputs:
+                setval("Subsurface Weight", .08)
         tex = nodes.new("ShaderNodeTexCoord")
         tex.location = (-1050, 0)
         v = tex.outputs["Object"]
@@ -89,30 +101,29 @@ def material(name):
             mapping.inputs[1].default_value = (.6, 8, 6)
             link(v, mapping.inputs[0])
             v = mapping.outputs[0]
-            setval("Roughness", .46)
         if fabric:
-            setval("Sheen Weight", .19)
+            setval("Sheen Weight", .28)
         for coarse in (True, False):
             noise = nodes.new("ShaderNodeTexNoise")
             noise.location = (-630, 230 if coarse else -160)
-            noise.inputs["Scale"].default_value = scale if coarse else (390 if fabric else 138)
-            noise.inputs["Detail"].default_value = 3.5
-            noise.inputs["Roughness"].default_value = .68
+            noise.inputs["Scale"].default_value = scale if coarse else (320 if fabric else (110 if is_plaster else (48 if is_lawn else (32 if is_foliage else 125))))
+            noise.inputs["Detail"].default_value = 5.0 if (is_lawn or is_foliage) else 3.5
+            noise.inputs["Roughness"].default_value = .72 if is_lawn else .62
             link(v, noise.inputs["Vector"])
             if coarse:
                 ramp = nodes.new("ShaderNodeValToRGB")
                 ramp.location = (-350, 300)
-                span = .20 if name in ("paper", "lime", "cream") else .42
-                for el, pos, fac in zip(ramp.color_ramp.elements, (.24, .76), (1-span, 1+span)):
+                span = .075 if is_plaster else (.13 if is_lawn else (.22 if is_foliage else (.24 if fabric else .30)))
+                for el, pos, fac in zip(ramp.color_ramp.elements, (.22, .78), (1-span, 1+span)):
                     el.position = pos
-                    el.color = (*(c*fac for c in rgb), 1)
+                    el.color = (*(max(0.002, min(1.0, c*fac)) for c in rgb), 1)
                 link(noise.outputs[0], ramp.inputs[0])
                 link(ramp.outputs[0], bs.inputs["Base Color"])
             else:
                 bump = nodes.new("ShaderNodeBump")
                 bump.location = (-265, -140)
-                bump.inputs["Strength"].default_value = .22 if is_wood else .39
-                bump.inputs["Distance"].default_value = .001 if is_wood or fabric else .0035
+                bump.inputs["Strength"].default_value = .11 if is_plaster else (.19 if is_wood else (.32 if is_foliage else (.42 if is_lawn else .30)))
+                bump.inputs["Distance"].default_value = .0008 if is_plaster else (.0012 if is_wood or fabric else (.012 if is_lawn else .004))
                 link(noise.outputs[0], bump.inputs["Height"])
                 link(bump.outputs[0], bs.inputs["Normal"])
     return mat
@@ -554,7 +565,7 @@ def roof():
                         lift = rng.uniform(.032,.044)
                         pts = [point(u,k,.017),point(u,t-.005,.017),
                                point(v,t-.005,lift),point(v,k,lift)]
-                        prism(rng.choice(("clay","clay","tile","tile","ember","plum")),pts,(0,0,-.021))
+                        prism(rng.choice(("clay","clay","tile","tile","ember_tile","plum")),pts,(0,0,-.021))
                     k = t
     def intervals(y):
         spans = []
@@ -607,24 +618,66 @@ def chimneys():
             rod("iron",(*pos,h+.675),(*pos,h+.679),.115,16)
 
 
+def brick_box(center, size):
+    """Mortar core wrapped in real running-bond bricks on all four vertical faces."""
+    cx, cy, cz = center
+    w, d, h = size
+    box("mortar", center, (w - .018, d - .018, h))
+    ch, cw = .078, .225
+    nrows = max(1, ceil(h / ch))
+    rh = h / nrows
+    for r in range(nrows):
+        z = cz - h * .5 + (r + .5) * rh
+        off = .5 if r % 2 else 0.0
+        for sy in (-1, 1):
+            y = cy + sy * (d * .5 - .007)
+            u = -w * .5
+            while u < w * .5 - .008:
+                nxt = min(w * .5, (math.floor(u / cw - off + 1e-6) + 1 + off) * cw)
+                if nxt - u > .018:
+                    col = rng.choice(("brick", "brick", "ochre", "russet", "fired", "clinker"))
+                    box(col, (cx + (u + nxt) * .5, y, z), (nxt - u - .008, rng.uniform(.022, .028), rh - .008))
+                u = nxt
+        for sx in (-1, 1):
+            x = cx + sx * (w * .5 - .007)
+            u = -d * .5
+            while u < d * .5 - .008:
+                nxt = min(d * .5, (math.floor(u / cw - (1 - off) + 1e-6) + 1 + (1 - off)) * cw)
+                if nxt - u > .018:
+                    col = rng.choice(("brick", "brick", "ochre", "russet", "fired", "clinker"))
+                    box(col, (x, cy + (u + nxt) * .5, z), (rng.uniform(.022, .028), nxt - u - .008, rh - .008))
+                u = nxt
+
+
 def porch():
     group("10 | Porch, brackets and rainwater goods")
     for s in (-1,1):
         x = 1.13*s
-        box("brick",(x,-5.86,.34),(.45,.45,.78),.012)
-        box("stone",(x,-5.86,.77),(.52,.52,.113),.012)
+        brick_box((x,-5.86,.34),(.45,.45,.78))
+        box("stone",(x,-5.86,.77),(.53,.53,.115),.014)
         box("dark",(x,-5.86,1.624),(.194,.194,1.68),.007)
         box("oak",(x,-5.86,2.369),(.291,.291,.127),.007)
         beam("dark",(x,-5.86,1.73),(.51*s,-5.86,2.385),.131,.136,.005)
         beam("dark",(x,-5.86,1.73),(x,-5.16,2.385),.131,.136,.005)
         box("dark",(x,-5.2,2.414),(.187,1.86,.16),.008)
         beam("dark",(0,-6.122,3.57),(s*1.48,-6.122,2.37),.136,.154,.006)
-        for i in range(12):
-            a,b = 1.49*i/12,1.49*(i+1)/12
-            for j in range(9):
-                y = -6.224+j*.201
-                prism(rng.choice(("tile","clay","ember")),[(s*t,v,3.64-.81*t)
-                      for t,v in ((a,y),(a,y+.197),(b,y+.197),(b,y))],(0,0,-.084))
+        # 14 overlapping Rosemary plain tile courses matching the main roof!
+        prism("dark",[(0,-6.23,3.56),(s*1.49,-6.23,2.353),(s*1.49,-4.50,2.353),(0,-4.50,3.56)],(0,0,.065))
+        rows = 14
+        for i in range(rows):
+            a, b = 1.50 * i / rows, 1.50 * (i + 1) / rows
+            y = -6.245
+            step_y = .148 if i % 2 else .212
+            while y < -4.51:
+                yn = min(-4.50, y + step_y)
+                if yn - y > .02:
+                    lift = rng.uniform(.022, .032)
+                    pts = [(s*a, y, 3.635 - .81*a + .012), (s*a, yn - .005, 3.635 - .81*a + .012),
+                           (s*b, yn - .005, 3.635 - .81*b + lift), (s*b, y, 3.635 - .81*b + lift)]
+                    prism(rng.choice(("clay","clay","tile","terracotta_roof","plum")), pts, (0, 0, -.018))
+                y = yn
+                step_y = .185
+        beam("lead",(s*.05,-4.52,3.62),(s*.05,-4.52,3.54),.14,.08)
         for y in (-4.39,4.39):
             rod("iron",(s*6.49,y,-.37),(s*6.49,y,5.735),.057,10)
             for z in (.13,2.81,5.27):
@@ -634,7 +687,8 @@ def porch():
     box("oak",(0,-5.924,2.96),(.128,.182,1.09),.005)
     for s in (-1,1):
         beam("oak",(0,-5.924,2.51),(s*.595,-5.924,3.044),.098,.131)
-    rod("terracotta",(0,-6.25,3.64),(0,-4.52,3.64),.096)
+    for j in range(6):
+        rod("terracotta",(0,-6.26+j*.295,3.64),(0,-6.26+(j+1)*.295-.005,3.64),.098,12)
     for y,spans in ((4.94,[(-6.88,6.88)]),(-4.94,[(-6.84,-6.55),(-1.48,1.70),(6.15,6.88)])):
         for a,b in spans:
             rod("iron",(a,y,5.76),(b,y,5.76),.081,12)
@@ -673,14 +727,26 @@ def furnish():
         B('oak',x,y+s*.202,.911,.445,.04,.09,.01)
 
     def flowers(x,y,h):
-        V('china',x,y,h,h+.16,.066,.04)
-        E('blue',x,y,h+.08,.082,.082,.074)
-        V('brass',x,y,h+.15,h+.17,.047)
-        for i in range(9):
-            u,v = x+.125*math.cos(2.4*i),y+.125*math.sin(2.4*i)
-            z = floor+h+.32+.036*(i%4)
-            rod('green',(x,y,floor+h+.152),(u,v,z),.004,6)
-            ball(('red','paper','gold')[i%3],(u,v,z),(.045,.041,.041),8)
+        V('china',x,y,h,h+.165,.066,.040)
+        E('blue',x,y,h+.085,.084,.084,.076)
+        V('brass',x,y,h+.152,h+.172,.047)
+        for i in range(7):
+            ang = 2.399 * i
+            rad = .095 + .045 * (i % 2)
+            u, v = x + rad * math.cos(ang), y + rad * math.sin(ang)
+            z = floor + h + .30 + .035 * (i % 3)
+            rod('stem', (x, y, floor + h + .155), (u, v, z), .0045, 5, .003)
+            # Layered cupped rose/peony petals instead of smooth cake-pop spheres!
+            pc = ('rose', 'petal_cr', 'petal_pk')[i % 3]
+            for pk in range(5):
+                pa = ang + tau * pk / 5
+                px, py = u + .020 * cos(pa), v + .020 * sin(pa)
+                beam(pc, (px, py, z - .006), (px + .024 * cos(pa), py + .024 * sin(pa), z + .026), .030, .007, .002)
+            ball('gold', (u, v, z + .004), (.011, .011, .009), 6)
+            # Arching slender green leaves framing the bouquet
+            la = ang + .55
+            beam('leaf', (x + .03*cos(la), y + .03*sin(la), floor + h + .18),
+                 (x + .16*cos(la), y + .16*sin(la), floor + h + .25), .034, .006)
 
     def lamp(x,y,h):
         V('brass',x,y,h,h+.025,.105,.082)
@@ -691,12 +757,17 @@ def furnish():
             V('gold',x,y,h+a,h+a+.012,b)
 
     def rug(x,y,w,d,m):
-        for i,(mat,k) in enumerate(((m,0),('gold',.05),('blue',.085),('gold',.23),(m,.26))):
-            B(mat,x,y,.002+i*.0017,w-k,d-k,.004)
+        for i,(mat,k) in enumerate(((m,0),('gold',.05),('blue',.09),('linen',.19),('gold',.23),(m,.28))):
+            B(mat,x,y,.002+i*.0015,w-k,d-k,.004)
+        # Central Arts & Crafts woven diamond medallion
+        box('blue', (x, y, floor + .011), (.58, .86, .003), 0, .7854)
+        box('gold', (x, y, floor + .012), (.40, .60, .003), 0, .7854)
+        box(m, (x, y, floor + .013), (.22, .34, .003), 0, .7854)
         for s in (-1,1):
             for j in range(12):
-                u = (j-5.5)*(w-.27)/12 + x
-                box('linen',(u,y+s*(d/2-.08),floor+.009),(.046,.046,.004),0,.7854)
+                u = (j-5.5)*(w-.30)/12 + x
+                box('linen',(u,y+s*(d/2-.08),floor+.010),(.042,.042,.004),0,.7854)
+                box('gold',(u,y+s*(d/2-.08),floor+.011),(.018,.018,.003),0,.7854)
 
     def cabinet(x,y,w,h,side,mat='oak',d=.43,count=2):
         B(mat,x,y,h/2,w,d,h,.013)
@@ -731,9 +802,24 @@ def furnish():
     B('dark',-6.053,-1.9,1.899,.092,1.283,1.02,.012)
     B('brass',-6,-1.9,1.899,.019,1.176,.93)
     B('mirror',-5.983,-1.9,1.899,.018,1.128,.882)
-    for j in range(3):
-        rod('dark',(-5.84+j*.074,-2.32,.169),(-5.84+j*.074,-1.48,.169),.056)
-        E('glow',-5.805,-2.15+j*.249,.305,.064,.083,.117+.032*j)
+    # Mantel ceramic vessel & brass clock
+    V('china',-5.86,-1.9,1.28,1.40,.085,.068)
+    E('blue',-5.86,-1.9,1.35,.090,.090,.080)
+    B('oak',-5.86,-1.44,1.36,.11,.17,.16,.010)
+    rod('brass',(-5.80,-1.44,1.37),(-5.79,-1.44,1.37),.052,16)
+    rod('paper',(-5.792,-1.44,1.37),(-5.788,-1.44,1.37),.043,16)
+    # Realistic split charred oak logs, glowing ember bed & sculpted flame tongues (NO white eggs!)
+    for j in range(4):
+        ly = -2.18 + j * .185
+        rod('charcoal', (-5.88, ly - .10, .14), (-5.78, ly + .14, .21), .054, 7, .046)
+    for j in range(14):
+        ey = -2.28 + rng.uniform(0, .76)
+        ex = -5.88 + rng.uniform(-.06, .12)
+        ball('ember' if j % 2 else 'charcoal', (ex, ey, .095 + rng.uniform(0, .03)), (.045, .052, .026), 6)
+    for fx, fy, fh, sw in ((-5.82, -2.06, .27, .072), (-5.80, -1.91, .35, .085), (-5.83, -1.75, .24, .064), (-5.81, -1.98, .21, .054)):
+        rod('flame_out', (fx, fy, .155), (fx + .015, fy + .012, .155 + fh * .55), sw, 7, sw * .58)
+        rod('flame_out', (fx + .015, fy + .012, .155 + fh * .55), (fx - .012, fy - .008, .155 + fh), sw * .58, 7, .006)
+        rod('flame_in', (fx + .012, fy, .165), (fx + .016, fy + .006, .165 + fh * .58), sw * .54, 7, .008)
     for j in range(-6,7):
         V('iron',-5.584,-1.9+j*.078,.07,.31,.012)
     for z in (.101,.293):
@@ -742,18 +828,23 @@ def furnish():
     table(-4.04,-1.763,1.362,.692,.421)
     flowers(-4.39,-1.821,.421)
     for i in range(3):
-        B(bindings[i],-3.733,-1.726,.441+i*.04,.25,.322,.04,.004)
+        bx, by, bz = -3.733 + i*.012, -1.726 - i*.008, .441 + i*.041
+        B(bindings[i], bx, by, bz, .25 - i*.018, .322 - i*.012, .038, .004)
+        B('paper', bx + .006, by + .008, bz, .232 - i*.018, .308 - i*.012, .026, .002)
+        B('gold', bx - .122 + i*.009, by, bz, .008, .055, .030)
     B('dark',-3.94,-.116,.16,2.396,.832,.32,.035)
     B('velvet',-3.94,.236,.631,2.36,.236,.77,.082)
     for j in range(-1,2):
         x = -3.94+j*.688
         B('velvet',x,-.222,.397,.68,.694,.19,.072)
         B('velvet',x,.051,.742,.68,.243,.531,.084)
-        E('gold',x,-.071,.762,.015,.01,.015)
         if j:
             B('gold' if j<0 else 'red',x,-.169,.685,.397,.175,.38,.073)
             B('oak',-3.94+j*1.13,-.131,.501,.188,.915,.397,.05)
             B('dark',-3.94+j*1.13,-.131,.703,.198,.945,.061,.022)
+    # Soft folded wool throw resting neatly on top of the right seat cushion & cascading cleanly over front edge
+    B('linen',-3.25,-.28,.506,.42,.62,.034,.014)
+    B('linen',-3.25,-.58,.38,.40,.038,.26,.014)
     table(-2.32,-.116,.562,.581,.618)
     lamp(-2.32,-.116,.618)
     table(-4.46,-3.865,1.53,.381,.768)
@@ -916,15 +1007,15 @@ def garden():
     for s in (-1, 1):
         for i in range(3):
             x = s*(1.31+5.05*i)
-            box('brick', (x, -10.28, .155), (.45, .45, 1.15), .012)
-            box('stone', (x, -10.28, .74), (.52, .52, .094), .015)
-            box('stone', (x, -10.28, .83), (.41, .41, .09), .012)
+            brick_box((x, -10.28, .155), (.45, .45, 1.15))
+            box('stone', (x, -10.28, .74), (.53, .53, .096), .016)
+            box('stone', (x, -10.28, .83), (.42, .42, .092), .014)
             if not i:
-                rod('stone', (x, -10.28, .86), (x, -10.28, .963), .115, 12, .075)
-                ball('stone', (x, -10.28, 1.045), (.123, .123, .123), 10)
+                rod('stone', (x, -10.28, .86), (x, -10.28, .963), .115, 20, .075)
+                ball('stone', (x, -10.28, 1.045), (.123, .123, .123), 20)
         for i in range(2):
             x = s*(3.835+5.05*i)
-            box('brick', (x, -10.28, -.133), (4.60, .254, .574))
+            brick_box((x, -10.28, -.133), (4.60, .254, .574))
             for j in range(10):
                 box('stone', (x+s*(j-4.5)*.46, -10.28, .191), (.451, .322, .083), .01)
         # Fold each leaf inwards against its own border.
@@ -937,69 +1028,113 @@ def garden():
             box('dark', (.96*s, -9.755, z), (.061, 1.055, .087), .008)
             box('iron', (.92*s, -10.06, z), (.025, .51, .055), .006)
         rod('oak', (.961*s, -10.218, -.154), (.961*s, -9.3, .286), .037, 6)
-        for j in range(30):
-            y = -9.64 + j*.668
-            z = .225 + .22*math.sin(j*.12)
-            box('leaf', (11.39*s, y, z-.316), (.63, .69, z+.775), .085)
+        # Clipped boxwood hedge dressed with irregular angled botanical leaf blades (zero sausages / zero Minecraft blocks!)
+        box('leaf', (11.39*s, -.20, .06), (.64, 20.6, .96), .07)
+        for j in range(92):
+            y = -10.0 + j * .22
             for k in range(3):
-                ball(pick(['leaf', 'green']), (11.30*s, y+.185*(k-1), 1.5*z+.02),
-                     (rand(.32, .415), .256, rand(.16, .27)), 8)
-    box('leaf', (0, 10.084, .246), (22.7, .654, 1.332), .08)
-    for i in range(56):
-        ball(pick(['leaf', 'green']), (-11+i*.40, 10, .91), (.46, .36, rand(.16, .29)), 8)
+                hx, hy, hz = 11.39*s + rand(-.28, .28), y + rand(-.08, .08), .52 + rand(-.08, .10)
+                a_h = rand(0, tau)
+                beam(pick(['leaf', 'leaf', 'green']), (hx, hy, hz - .05),
+                     (hx + rand(.12, .22)*cos(a_h), hy + rand(.12, .22)*sin(a_h), hz + rand(.06, .16)),
+                     rand(.14, .22), .035)
+    box('leaf', (0, 10.084, .18), (23.0, .66, 1.24), .08)
+    for i in range(104):
+        hx, hy, hz = -11.3 + i * .22, 10.06 + rand(-.24, .24), .78 + rand(-.09, .12)
+        a_h = rand(0, tau)
+        beam(pick(['leaf', 'leaf', 'green']), (hx, hy, hz - .05),
+             (hx + rand(.12, .22)*cos(a_h), hy + rand(.12, .22)*sin(a_h), hz + rand(.06, .16)),
+             rand(.16, .24), .038)
 
     group('Grounds | Borders of lavender and roses')
+    # Dark mulched soil planting beds framing the herbaceous borders
+    for s in (-1, 1):
+        box('soil', (s * 1.62, -7.62, -.414), (.72, 3.05, .028), .008)
+        box('soil', (s * 4.55, -5.60 if s == 1 else -6.12, -.414), (5.65, 1.25, .028), .008)
+        box('soil', (s * 7.28, -.15, -.414), (.88, 10.35, .028), .008)
 
     def border(x, y, h, flower):
-        for i in range(6):
-            a = tau*i/6 + rand(-.28, .28)
-            base = radial((x, y, -.416), a, rand(.025, .174), 0)
-            ball(pick(['leaf', 'green', 'olive']), radial(base, a, .04, h*.285),
-                 (rand(.09, .144), rand(.095, .151), h*.31), 8)
-            bud = radial(base, a, rand(.01, .10), h*rand(.64, 1.17))
-            rod('green', base, bud, .009, 5, .004)
+        # Multi-layered low angular foliage tuft + slender stems + real cupped petals / lavender spikes!
+        for i in range(7):
+            a = tau * i / 7 + rand(-.32, .32)
+            base = (x + rand(-.10, .10), y + rand(-.10, .10), -.405)
+            # Slender arched green leaf blades instead of smooth cactus eggs
+            leaf_tip = radial(base, a, rand(.15, .28), rand(.09, h * .40))
+            beam(pick(['leaf', 'green', 'stem']), base, leaf_tip, rand(.055, .085), .016, .003)
+        for i in range(5):
+            a = tau * i / 5 + rand(-.35, .35)
+            base = (x + rand(-.10, .10), y + rand(-.10, .10), -.40)
+            bud = radial(base, a, rand(.04, .18), h * rand(.58, 1.05))
+            rod('stem', base, bud, .007, 5, .004)
             if flower == 'lilac':
-                ball(flower, bud, (.027, .027, rand(.055, .108)), 6)
+                # Tiered slender English lavender flower spike
+                for k in range(5):
+                    fz = bud[2] - .09 + k * .036
+                    fr = .024 - abs(k - 2) * .004
+                    fx = bud[0] + rand(-.008, .008)
+                    fy = bud[1] + rand(-.008, .008)
+                    box('lilac', (fx, fy, fz), (fr * 1.4, fr * 1.4, .032), .006, rand(0, tau))
             else:
-                for j in range(3):
-                    ball(flower, radial(bud, 2.0944*j, .032, 0), (.046, .047, .04), 6)
-                ball('gold', radial(bud, 0, 0, .033), (.024, .024, .02), 6)
+                fc = pick(['rose', 'petal_pk', 'petal_cr']) if flower == 'rose' else 'petal_cr'
+                for pk in range(5):
+                    pa = a + tau * pk / 5
+                    px, py = bud[0] + .024 * cos(pa), bud[1] + .024 * sin(pa)
+                    beam(fc, (px, py, bud[2] - .005), (px + .028 * cos(pa), py + .028 * sin(pa), bud[2] + .028), .032, .007, .002)
+                ball('gold', (bud[0], bud[1], bud[2] + .005), (.012, .012, .008), 6)
 
     for s in (-1, 1):
         for i in range(7):
-            border(s*rand(1.52, 1.695), -8.93+i*.436, rand(.34, .56), 'lilac')
-        for i in range(14):
-            x = s*(1.96+.39*i)
-            y = -5.38 if s == 1 else -6.02
-            border(x, y+rand(-.18, .18), rand(.5, .98), pick(['rose', 'paper', 'rose']))
+            border(s*rand(1.50, 1.72), -8.93+i*.436, rand(.34, .54), 'lilac')
+        for i in range(13):
+            x = s*(1.96+.42*i)
+            y = -5.42 if s == 1 else -5.98
+            border(x, y+rand(-.18, .18), rand(.48, .88), pick(['rose', 'paper', 'rose']))
             if i%2:
-                border(x, y-.55, rand(.26, .415), 'lilac')
-        for i in range(18):
-            border(s*rand(7.11, 7.43), -4.97+i*.558, rand(.54, 1.15),
+                border(x, y-.46, rand(.28, .42), 'lilac')
+        for i in range(16):
+            border(s*rand(7.06, 7.46), -4.90+i*.62, rand(.50, 1.02),
                    pick(['rose', 'lilac', 'paper']))
-        for i in range(12):
-            border(s*(2.02+i*.74), -9.688, rand(.345, .62), pick(['paper','lilac']))
+        for i in range(11):
+            border(s*(2.05+i*.80), -9.66, rand(.34, .58), pick(['paper','lilac']))
 
     group('Grounds | Orchard')
-    for x, y, height in ((-8.88, 5.6, 5.9), (8.75, 7, 6.63), (-9.14, -2.26, 4.93)):
+    def foliage_cluster(cx, cy, cz, span, count):
+        # 3D-angled botanical leaf sprays (zero glossy soap bubbles, zero blocky Minecraft cubes!)
+        for _ in range(count):
+            a = rand(0, tau)
+            r = rand(0, span)
+            pz = cz + rand(-span * .48, span * .56)
+            m_f = pick(['leaf', 'leaf', 'green', 'green', 'olive'])
+            px, py = cx + r * cos(a), cy + r * sin(a)
+            da = rand(0, tau)
+            ln = rand(.28, .50)
+            dz = rand(-.18, .28)
+            tip = (px + ln * cos(da), py + ln * sin(da), pz + dz)
+            beam(m_f, (px, py, pz), tip, rand(.18, .32), .036)
+            # Crossed secondary leaf blade for lush airy crown from every orbit angle
+            da2 = da + rand(.7, 1.4)
+            beam(pick(['leaf', 'green', 'olive']), (px + .06*cos(da), py + .06*sin(da), pz + .02),
+                 (px + ln*.85*cos(da2), py + ln*.85*sin(da2), pz - dz*.5 + .10), rand(.16, .26), .032)
+
+    for x, y, height in ((-8.88, 5.6, 5.9), (8.75, 7.0, 6.63), (-9.14, -2.26, 4.93)):
         p = (x, y, -.43)
         for i in range(5):
-            a = i*2.4
-            q = radial(p, a, .113, height*.15)
-            rod('dark', p, q, .197-.026*i, 9, .159-.024*i)
-            for k in range(3):
-                b = a + k*2.07
-                r = radial(q, b, rand(.41, .89), height*rand(.072, .157))
-                rod('dark', q, r, .088-.012*i, 8, .041)
-                for j in range(4):
-                    c = b + j*.72 - 1.08
-                    end = radial(r, c, rand(.28, .74), height*rand(.063, .146))
-                    rod('oak', r, end, .036, 6, .011)
-                    for t in range(7):
-                        leaf = radial(end, t*2.4, rand(.04, .405), rand(-.17, .28))
-                        ball(pick(['olive', 'green', 'leaf'] if i < 3 else ['olive', 'green']),
-                             leaf, (rand(.25,.49), rand(.23,.47), rand(.25,.47)), 8)
+            a = i * 2.15 + rand(-.3, .3)
+            q = radial(p, a, rand(.10, .20), height * .15)
+            rod('dark', p, q, .21 - .028 * i, 9, .165 - .024 * i)
+            if i >= 2:
+                n_b = 4 if i < 4 else 5
+                for k in range(n_b):
+                    b = a + tau * k / n_b + rand(-.35, .35)
+                    r = radial(q, b, rand(.58, 1.25), height * rand(.08, .20))
+                    rod('dark', q, r, .085 - .012 * i, 7, .036)
+                    for j in range(3):
+                        c = b + (j - 1) * .58 + rand(-.22, .22)
+                        end = radial(r, c, rand(.42, .85), height * rand(.06, .16))
+                        rod('oak', r, end, .032, 6, .011)
+                        foliage_cluster(end[0], end[1], end[2], .68, 14)
             p = q
+        foliage_cluster(p[0], p[1], p[2] + .45, .95, 22)
 
 def photography():
     group("11 | Pendants")
