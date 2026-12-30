@@ -439,7 +439,7 @@ def _restore_uv_nodes(cleanup):
             nt.links.new(src, dst)
 
 
-def _bake_surface_map(obj, mats, res_w, res_h, samples=4, margin=8, *, packed=False):
+def _bake_surface_map(obj, mats, res_w, res_h, samples=1, margin=8, *, packed=False):
     """Bake linear color or both scalar PBR channels in one non-color emission pass."""
     if len(mats) == 1 and mats[0].use_nodes:
         bsdf = next((n for n in mats[0].node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
@@ -459,9 +459,9 @@ def _bake_surface_map(obj, mats, res_w, res_h, samples=4, margin=8, *, packed=Fa
             continue
         nt = mat.node_tree
         for n in nt.nodes:
-            if n.type in ("AMBIENT_OCCLUSION", "BEVEL") and getattr(n, "samples", 1) > 2:
+            if n.type in ("AMBIENT_OCCLUSION", "BEVEL") and getattr(n, "samples", 1) > 1:
                 ao_saved.append((n, n.samples))
-                n.samples = 2
+                n.samples = 1
         bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
         out_node = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
         if not bsdf or not out_node:
@@ -512,8 +512,8 @@ def _bake_surface_map(obj, mats, res_w, res_h, samples=4, margin=8, *, packed=Fa
     return px
 
 
-def _bake_normal_and_ao(obj, mats, res_w, res_h, margin=8, ao_samples=20, bake_ao=True):
-    bpy.context.scene.cycles.samples = 4 if bake_ao else 1
+def _bake_normal_and_ao(obj, mats, res_w, res_h, margin=8, ao_samples=10, bake_ao=True):
+    bpy.context.scene.cycles.samples = 1
     img_n = bpy.data.images.new("_wf_nrm", width=res_w, height=res_h, alpha=False, float_buffer=True)
     img_n.colorspace_settings.name = "Non-Color"
     tns = []
@@ -523,9 +523,9 @@ def _bake_normal_and_ao(obj, mats, res_w, res_h, margin=8, ao_samples=20, bake_a
             continue
         nt = mat.node_tree
         for n in nt.nodes:
-            if n.type in ("AMBIENT_OCCLUSION", "BEVEL") and getattr(n, "samples", 1) > 2:
+            if n.type in ("AMBIENT_OCCLUSION", "BEVEL") and getattr(n, "samples", 1) > 1:
                 ao_saved.append((n, n.samples))
-                n.samples = 2
+                n.samples = 1
         tex = nt.nodes.new("ShaderNodeTexImage")
         tex.image = img_n
         for n in nt.nodes:
@@ -878,7 +878,9 @@ def _bake_material_tiles(objs, work_dir, tile_res=256, uv_scale=1.0, sample_span
             swatch.data.materials.append(sample)
 
             bs = next((n for n in orig_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-            simple_bsdf = bool(bs and all(n.type not in ("MIX_SHADER", "ADD_SHADER", "EMISSION") for n in orig_mat.node_tree.nodes))
+            es = bs.inputs.get("Emission Strength") if bs else None
+            no_emit = (es is None) or (not es.is_linked and float(es.default_value) == 0.0)
+            simple_bsdf = bool(bs and no_emit and all(n.type not in ("MIX_SHADER", "ADD_SHADER", "EMISSION") for n in orig_mat.node_tree.nodes))
             has_unlinked_col = bool(simple_bsdf and not bs.inputs["Base Color"].is_linked)
             if has_unlinked_col:
                 c0 = tuple(bs.inputs["Base Color"].default_value)[:3]
@@ -1388,6 +1390,7 @@ def _write_html(
   .hint {
     font-size: 11px; letter-spacing: 0.06em; color: var(--muted);
     white-space: nowrap; pointer-events: none;
+    text-shadow: 0 1px 6px rgba(255, 255, 255, 0.72), 0 0 2px rgba(255, 255, 255, 0.65);
   }
   .dock {
     display: flex; align-items: center; gap: 2px; padding: 4px 5px;
@@ -1612,7 +1615,7 @@ __IMPORTMAP__
           const v = new THREE.Vector3(x,y,z).sub(HOME_TGT);
           distance = Math.max(distance, v.dot(d) + Math.max(
             Math.abs(v.dot(right)) / (0.92 * f * camera.aspect),
-            Math.abs(v.dot(up)) / (0.83 * f)));
+            Math.abs(v.dot(up)) / (0.74 * f)));
         }
       HOME_POS.copy(HOME_TGT).addScaledVector(d, distance);
       controls.maxDistance = Math.max(__MAX_DIST__, distance * 1.6);
@@ -2078,7 +2081,7 @@ def export_exhibit_html(
             cl = _pin_uv_nodes(b_mats, "Decoration UV")
             px_col = _bake_surface_map(blade, b_mats, 4096, 2048, margin=6)
             px_rm = _bake_surface_map(blade, b_mats, 4096, 2048, margin=6, packed=True)
-            px_nrm, px_ao = _bake_normal_and_ao(blade, b_mats, 4096, 2048, margin=6, ao_samples=20)
+            px_nrm, px_ao = _bake_normal_and_ao(blade, b_mats, 4096, 2048, margin=6, ao_samples=10)
             _restore_uv_nodes(cl)
             ao_r = np.clip(px_ao[:, :, 0:1], 0.25, 1.0)
             orm = np.ones((2048, 4096, 4), dtype=np.float32)
@@ -2100,11 +2103,11 @@ def export_exhibit_html(
             blade.data.materials.append(b_mat)
             all_out.append(blade)
         if bronze_objs:
-            all_out.append(_bake_atlas_group(bronze_objs, work_dir, "bronze", 3072, 3072, margin=12, ao_samples=20))
+            all_out.append(_bake_atlas_group(bronze_objs, work_dir, "bronze", 3072, 3072, margin=12, ao_samples=10))
         if jewel_objs:
-            all_out.append(_bake_atlas_group(jewel_objs, work_dir, "jewels", 1024, 1024, margin=10, ao_samples=16))
+            all_out.append(_bake_atlas_group(jewel_objs, work_dir, "jewels", 1024, 1024, margin=10, ao_samples=8))
         if silk_objs:
-            all_out.append(_bake_atlas_group(silk_objs, work_dir, "silk", 1024, 1024, margin=10, ao_samples=16, sheen=0.11, sheen_rough=0.55, sheen_tint=(0.058, 0.019, 0.011)))
+            all_out.append(_bake_atlas_group(silk_objs, work_dir, "silk", 1024, 1024, margin=10, ao_samples=8, sheen=0.11, sheen_rough=0.55, sheen_tint=(0.058, 0.019, 0.011)))
         for o in insc_objs:
             for slot in o.material_slots:
                 if slot.material:
@@ -2137,14 +2140,14 @@ def export_exhibit_html(
             all_out.extend(tile_objs)
         if uv_objs:
             all_out.append(_bake_atlas_group(uv_objs, work_dir, "uv_atlas", atlas_res, atlas_res,
-                                             margin=6, ao_samples=18, island_margin=0.002))
+                                             margin=6, ao_samples=10, island_margin=0.002))
         if glass_objs:
             _simplify_materials(glass_objs)
             all_out.extend(glass_objs)
     else:
         # Generic high-fidelity atlas bake (sculptures / vessels using atlas mode)
         _decimate_to_budget(meshes, target_verts, min_verts_to_touch=1800)
-        all_out.append(_bake_atlas_group(meshes, work_dir, "atlas", atlas_res, atlas_res, margin=6, ao_samples=18, island_margin=0.002))
+        all_out.append(_bake_atlas_group(meshes, work_dir, "atlas", atlas_res, atlas_res, margin=6, ao_samples=10, island_margin=0.002))
 
     # 4. Canonical alignment & scale normalization
     saved_mw = {o: o.matrix_world.copy() for o in all_out}

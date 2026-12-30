@@ -194,7 +194,15 @@ def launch(script, argument_sets, blender=None):
             str(blender), "-b", "--factory-startup", "--python-exit-code", "1",
             "-P", str(script), "--", *script_args,
         ]
-        result = subprocess.run(command, cwd=script.parent, check=False)
+        env = os.environ.copy()
+        if not env.get("OPTIX_CACHE_PATH"):
+            optix_cache = ROOT / "output" / "_cache" / "optix"
+            try:
+                optix_cache.mkdir(parents=True, exist_ok=True)
+                env["OPTIX_CACHE_PATH"] = str(optix_cache)
+            except OSError:
+                pass
+        result = subprocess.run(command, cwd=script.parent, env=env, check=False)
         if result.returncode:
             return result.returncode
     if script.parent.is_relative_to(ROOT):
