@@ -2061,7 +2061,7 @@ def cabin():
         rod("leather",(2.105,b,9.206),(2.105,b+.036,9.206),.13,32)
     torus("gold",(2.105,3.793,9.206),(0,1,0),.093,.005)
 
-    group("北舱 · 衣箱与月影折屏")
+    group("北舱 · 衣箱与梅枝折屏")
     for h,w,height,key in ((.08,.564,.08,"walnut"),(.385,.54,.305,"leather"),
                            (.504,.56,.119,"wine"),(.536,.58,.032,"wood")):
         box(key,(4.22,5.73,8.4+h-height/2),(w,1.17,height))
@@ -2072,7 +2072,7 @@ def cabin():
     for k,key in enumerate(("indigo","linen","aqua")):
         box(key,(4.215,5.9,8.963+.054*k),(.44,.55-.04*k,.054),.047*k)
 
-    # Lacquer-framed folding screen with a moon and a single spreading plum branch.
+    # 梅枝折屏
     for k in range(-2,3):
         a,b = -2.86+.553*k,2.61
         angle = .32 if k%2 else -.32
@@ -2081,8 +2081,6 @@ def cabin():
             box(key,(a,b,z),(.493,.067,h),angle)
         for s in (-1,1):
             box("wood",(a+s*.254*cos(angle),b+s*.254*sin(angle),9.53),(.039,.085,2.26),angle)
-        if k==1:
-            rod("gold",(a,b,10.36),(a-.014,b+.044,10.36),.181,36)
         def panel(u,z):
             return (a+u*cos(angle)-.047*sin(angle),b+u*sin(angle)+.047*cos(angle),z)
         base = 9.65+.118*k
