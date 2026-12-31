@@ -25,7 +25,7 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 scene.unit_settings.system = "METRIC"
 scene["作品"] = "云行城 · 春水过千山"
-scene["方位"] = "南向 −Y，园坪 8.40 m"
+scene["方位"] = "南向 −Y，舱坪 8.40 m，园坪 12.30 m"
 
 # Display sRGB swatches. All shaders use the same metre scale, including linked details.
 COLORS = dict(
@@ -35,7 +35,10 @@ COLORS = dict(
     ivory="d6cbb7", paper="e7bb81", stone="b6ad9a", rock="68675e", sand="a59583",
     paving="675d51", path="9e978a", path2="938e84", slate="555857", bark="48382f",
     pine="2d4231", leaf="526738", lime="849051", pink="ca9590", blush="e5c1b0",
-    rose="964648", water="345a55", silk="9f3721", mist="b4c4cd")
+    rose="964648", water="345a55", silk="9f3721", mist="b4c4cd",
+    linen="c6b492", porcelain="93afac", leather="894729", indigo="34445a",
+    walnut="493025", scroll="d3bd91", plank="82553b", wax="ffaf58",
+    reed="94a391", sunset="bd532c", sail="e4d1a8", cinnabar="9e3925", deep="272b2f")
 materials = {}
 
 
@@ -57,7 +60,7 @@ def material(key):
     bs = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
     metal = dict(gold=.84, bronze=.76, brass=.78, iron=.68, rubbed=.81).get(key, 0)
     tile = key in ("tile","roll","blue")
-    timber = key in ("red","wine","wood","bark")
+    timber = key in ("red","wine","wood","bark","walnut","plank")
     organic = key in ("leaf","pine","lime","pink","rose","blush")
     water = key == "water"
     rough = (.16 if water else .32 if key in ("gold","rubbed") else .46 if metal else
@@ -68,6 +71,11 @@ def material(key):
     if key in ("paper","pearl"):
         bs.inputs["Emission Color"].default_value = (*rgb,1)
         bs.inputs["Emission Strength"].default_value = .23 if key=="paper" else .4
+    if key in ("wax","silk"):
+        bs.inputs["Emission Color"].default_value = (*rgb,1)
+        bs.inputs["Emission Strength"].default_value = 3.8 if key=="wax" else .54
+    if key in ("porcelain","indigo","sail","scroll"):
+        rough = .21 if key=="porcelain" else .73
     if key == "mist":
         return m
 
@@ -343,22 +351,6 @@ def hull():
         rod("iron",at(0,6.65,.087),at(0,7.94,.37),.146,8)
         beam("wine",at(0,7.79,.12),at(0,7.79,1.23),.326,.268)
         ball("rubbed",at(0,7.8,1.256),.094,8,4)
-    group("须弥边枋与庭坪")
-    belt("jade",[(14.38,11.39,7.72),(14.79,11.79,7.96),(14.78,11.78,8.18),
-                 (14.6,11.6,8.31)])
-    rim("gold",14.78,11.78,8.10,.061)
-    rim("wood",14.64,11.64,8.27,.092)
-    belt("stone",[(14.64,11.64,8.31),(14.64,11.64,8.37),(14.59,11.59,8.40)])
-    mesh("paving", [oval(14.59,11.59,8.4,tau*i/144) for i in range(144)], [tuple(range(144))])
-    for j in range(84):
-        t = tau*j/84
-        for k in range(2):
-            a,b = 12.83+.88*k,9.83+.88*k
-            grid("stone" if (j+k)%4 else "sand", [
-                [oval(a+s,b+s,8.414,t+(i+.5*k)*tau/84) for i in (.004,.5,.996)]
-                for s in (.012,.873)], False, True)
-    for a in (12.83,14.56):
-        rim("brass",a,a-3,8.411,.029)
 
 
 def facade(x, y, a):
@@ -375,13 +367,13 @@ def beam(mat, p, q, w, h):
     box(mat, (Vector(p)+Vector(q))*.5, (d.length,w,h), atan2(d.y,d.x))
 
 
-def lantern(x,y,z,s=1):
+def lantern(x,y,z,s=1,shade="silk"):
     # The hook is the datum. Petal ribs follow a silk shade around a warm core.
     c = (x,y,z)
     def form(mat, profile):
         lathe(mat,c,[(r*s,h*s) for r,h in profile],16)
     form("brass",[(.018,0),(.018,-.18),(.14,-.19),(.16,-.25)])
-    form("silk",[(.12,-.78),(.205,-.72),(.254,-.6),(.254,-.427),(.205,-.31),(.13,-.24)])
+    form(shade,[(.12,-.78),(.205,-.72),(.254,-.6),(.254,-.427),(.205,-.31),(.13,-.24)])
     form("gold",[(.03,-.86),(.145,-.83),(.15,-.761),(.12,-.753)])
     for i in range(8):
         a = tau*i/8
@@ -411,41 +403,6 @@ def rail(p, q, count, s=1, stone=False):
         for u in (.17,.83):
             v = a.lerp(b,u)
             rod(paint,v+lift*.28,v+lift*.72,.025*s,6)
-
-
-def terrace():
-    section("05  廊岸 · 雁翅灯栏")
-    group("四向凭栏 · 连环菱花")
-    for i in range(64):
-        t = tau*i/64
-        p, q = [oval(14.31,11.31,8.411,a) for a in (t,t+tau/64)]
-        rail(p,q,1,.97)
-        if i % 8 == 2:
-            rod("brass",p,p+Vector((0,0,1.23)),.094,10)
-            lathe("jade",p,[(.16,1.09),(.20,1.18),(.16,1.22)],12)
-            lathe("paper",p,[(.13,1.22),(.165,1.29),(.165,1.54),(.12,1.60)],8)
-            lathe("gold",p,[(.21,1.58),(.205,1.61),(.09,1.68),(.032,1.8),(0,1.815)],8)
-    group("庭心 · 八方缀石与铺路")
-    for i in range(6):
-        for j in range(4):
-            box("sand" if (i+j)%2 else "stone", ((i-2.5)*.47,-8.69-j*.455,8.406),
-                (.463,.447,.034))
-    for band in range(3):
-        a,b = 11.54+.425*band,8.54+.425*band
-        for j in range(112):
-            t = tau*(j+.5*(band%2))/112
-            grid("sand" if (j+band)%3 else "stone", [
-                [oval(a+r,b+r,8.415,t+tau*u/112) for u in (.018,.5,.982)]
-                for r in (.012,.412)],False,True)
-    rim("slate",11.54,8.54,8.404,.037)
-    # The small fans are laid into the main courtyard, under the planted islands.
-    for k in range(1,15):
-        r = k/15
-        n = 8*k
-        for j in range(n):
-            grid("path" if (k*j+j)%5 else "path2",[
-                [oval(11.54*v,8.54*v,8.405,(j+u+k*.38)*tau/n) for u in (.019,.5,.981)]
-                for v in (r+.001,r+.0657)],False,True)
 
 
 def column(p, h, r):
@@ -647,7 +604,10 @@ def floor_ring(name, x, y, z, w, d, s, stairs=False):
         at = facade(x,y,i*pi/2)
         a,b = (w,d) if i%2==0 else (d,w)
         a,b = a-.105*s,b-.105*s
-        if stairs and i%2==0:
+        if name=="摘星台" and i==3:
+            for low,high in ((-a,-.708),(.708,a)):
+                rail(at(low,b,z+.045*s),at(high,b,z+.045*s),2,.93*s)
+        elif stairs and i%2==0:
             for low,high in ((-a,-1.24),(1.24,a)):
                 rail(at(low,b,z+.045*s), at(high,b,z+.045*s),4,.93*s)
             rod("gold",at(-1.24,b,z),at(-1.24,b,z+.96*s),.073*s)
@@ -688,6 +648,16 @@ def gallery(name, x, y, z, w, d, nx, ny, h, s=1, open_sides=False):
         b, v = b-.68*s,v-.68*s
         gap = 2*b/count
         for j in range(count):
+            if name == "二层" and i==3 and j==count//2:
+                box("wood",at(0,v,z+2.392),(gap,.162,.502),a)
+                for side in (-1,1):
+                    box("wine",at(side*(gap*.5-.036),v,z+1.074),(.072,.178,2.148),a)
+                continue
+            if name == "首层" and i%2 == 0 and j == count//2:
+                box("wood",at(0,v,z+2.706),(gap,.24,.74),a)
+                for side in (-1,1):
+                    box("wine",at(side*(gap*.5-.047),v,z+1.17),(.094,.223,2.34),a)
+                continue
             screen(at,a,(j+.5)*gap-b,v,z,gap,h+.36*s, i%2==0 and j==count//2)
         box("red",at(b,v,z+h*.5),(.245*s,.245*s,h),a)
 
@@ -740,31 +710,33 @@ def palace():
     spire(x,y,24.095,.86)
     group("金枋 · 上承屋架")
     for z,w,d,h,s in ((11.89,4.75,2.89,.875,1),(16.78,3.55,2.136,.93,.86),
-                      (21.36,1.91,1.49,1.01,.76)):
+                      (21.36,1.91,1.49,1.176,.76)):
         box("wine",(x,y,z+h/2),(w*2,d*2,h))
         for offset in (.07,.43,.66):
             box("jade" if offset<.6 else "brass",(x,y,z+offset*s),
                 (w*2+.35*s,d*2+.35*s,.12*s))
     for z,w,d,h in ((12.73,3.68,2.16,1.32),(17.65,2.04,1.53,1.28)):
         box("wood",(x,y,z+h*.5),(w*2,d*2,h))
+
+
+def west_house():
     section("07  西亭 · 听松")
-    x, y = -9.44,.65
+    x, y = -11.23,2.09
     group("听松亭 · 绣墩与小几")
     box("stone",(x,y,8.52),(4.33,3.73,.24))
     box("red",(x,y,8.636),(4.04,3.42,.057))
-    box("stone",(x,y-2.09,8.465),(1.85,.53,.13))
-    lathe("wood",(x,y,8.66),[(.41,0),(.41,.083),(.205,.22),(.201,.66),(.43,.79),(.73,.80),(.73,.89),(0,.89)])
-    for i in range(4):
+    lathe("wood",(x,y-.328,8.66),[(.41,0),(.41,.083),(.205,.22),(.201,.66),(.43,.79),(.73,.80),(.73,.89),(0,.89)])
+    for i in (0,2):
         a = i*pi/2
-        p = (x+1.055*cos(a),y+1.055*sin(a),8.66)
+        p = (x+1.055*cos(a),y-.548,8.66)
         lathe("jade",p,[(.255,0),(.31,.14),(.31,.286),(.263,.42),(.275,.46),(0,.46)])
         torus("gold",Vector(p)+Vector((0,0,.396)),(0,0,1),.278,.021,16,6)
     for i in range(4):
         a = pi/2*i+.74
-        p = (x+.47*cos(a),y+.47*sin(a),9.55)
+        p = (x+.47*cos(a),y-.328+.47*sin(a),9.55)
         lathe("ivory",p,[(.062,0),(.093,.115),(.075,.115),(.055,.046),(0,.046)],12)
-    gallery("听松亭",x,y,8.66,1.805,1.50,2,2,2.53,.77,True)
-    box("wine",(x,y,11.415),(3.71,3.14,.61))
+    gallery("听松亭",x,y,8.66,1.805,1.50,3,3,2.53,.77,True)
+    box("wine",(x,y,11.526),(3.71,3.14,.842))
     roof("听松亭",x,y,(2.79,2.46),(.892,.055),11.52,1.81,.835,.79)
     spire(x,y,13.41,.41)
 
@@ -870,8 +842,8 @@ def tree(x, y, z, height, seed, blossom=False):
 
 def orchard():
     """Four banks of garden stone, moss, flowering shrubs and crooked specimen trees."""
-    for x,y,h_tree,seed,bloom in ((-7.85,-5.01,4.98,73,True),(7.78,-5.01,4.50,234,False),
-                             (-8.51,5.62,4.67,85,False),(6.91,7.36,2.88,172,True)):
+    for x,y,h_tree,seed,bloom in ((-7.33,-5.86,5.35,73,True),(8.21,-5.75,4.87,234,False),
+                             (-8.04,6.02,4.67,85,False),(6.91,7.36,2.88,172,True)):
         rng = random.Random(seed+17)
         group("叠石花坞 · " + str(seed))
         bearing = atan2(y,x)+pi/2
@@ -1186,7 +1158,7 @@ def legs():
 def orrery():
     """东台 · 日轮以一轴穿心，三圈依次收进。仅为静态天象雕塑。"""
     group("东台 · 承露座与璇玑日轮")
-    x, y, z = 9.49, 1.78, 13.12
+    x, y, z = 15.42, .0, 13.12
     c = Vector((x, y, z))
     up = Vector((0, 0, 1))
     u = Vector((.882, .471, 0)).normalized()
@@ -1531,11 +1503,1134 @@ def garden():
     pond_bridge()
 
 
+# Both decks follow one sheer line. The upper deck is cut into strips at
+# the stair stringers, so the openings pass through every skin of the floor.
+CABIN = 8.40
+GARDEN = 12.30
+RISE = GARDEN - CABIN
+BAYS = 40
+ORIELS = (10,27,33)
+SLOTS = ((-7.13,-5.59),(5.59,7.13))
+BOTTOM, LANDING = -3.48, 2.68
+
+
+def shift(first, delta):
+    dx,dy,dz = delta
+    for entry in batches[first:]:
+        entry[2] = [(x+dx,y+dy,z+dz) for x,y,z in entry[2]]
+
+
+def upper(fn, height=0):
+    first = len(batches)
+    fn()
+    shift(first,(0,0,RISE+height))
+
+
+def shore(t, z, inset=0):
+    c,s = cos(t),sin(t)
+    # The east bow carries a raised instrument deck; the stern is shorter and fuller.
+    x = (14.82-inset)*c + (4.84 if c>0 else 3.43)*c**5
+    y = (11.82-inset)*s*(1-.046*c*c)
+    return Vector((x,y,z))
+
+
+def panel(mat,outline,depth):
+    n = len(outline)
+    pts = [Vector(v)-Vector((0,0,depth)) for v in outline]+list(outline)
+    mesh(mat,pts,[*strips(n,2),tuple(reversed(range(n))),tuple(range(n,2*n))])
+
+
+def deck(z, garden=False):
+    group("庭台 · 留出东西梯井" if garden else "楼船 · 船板与夹层")
+    border = [shore(tau*j/160,z) for j in range(81)]
+    def breadth(x):
+        for p,q in zip(border,border[1:]):
+            if q.x-1e-5 <= x <= p.x+1e-5:
+                return max(.003,p.y+(q.y-p.y)*(p.x-x)/(p.x-q.x))
+        raise ValueError(x)
+    pitch = .576 if garden else .258
+    # Align side faces with the rim at each change of slope.
+    xs = {0. if abs(p.x)<1e-6 else float(p.x) for p in border}
+    xs.update(i*pitch for i in range(-80,80) if border[-1].x<i*pitch<border[0].x)
+    if garden:
+        xs.update(x for pair in SLOTS for x in pair)
+    xs = sorted(xs)
+    for j,(a,b) in enumerate(zip(xs,xs[1:])):
+        x = (a+b)*.5
+        ya,yb = breadth(a),breadth(b)
+        bounds = [(-ya,-yb,ya,yb)]
+        if garden and any(lo<x<hi for lo,hi in SLOTS):
+            bounds = [(-ya,-yb,BOTTOM,BOTTOM),(LANDING,LANDING,ya,yb)]
+        for la,lb,ha,hb in bounds:
+            panel("paving" if garden else "walnut",[(a,la,z-.028),(b,lb,z-.028),
+                  (b,hb,z-.028),(a,ha,z-.028)],.186)
+            # Staggered joints, with the top courses stopped against the coamings.
+            k = 0
+            u,v = la,lb
+            while min(ha-u,hb-v)>.001:
+                length = (1.046 if garden else 3.24)*(.48 if k==0 and j%2 else 1)
+                if min(ha-u,hb-v)<length+.25:
+                    end_a,end_b = ha,hb
+                else:
+                    end_a,end_b = u+length,v+length
+                margin = min(.007,(b-a)*.1,(end_a-u)*.1,(end_b-v)*.1)
+                m = ("path","path2","path","sand") if garden else ("plank","plank","wood","plank")
+                panel(m[(j+3*k)%4],[(a+margin,u+margin,z),(b-margin,v+margin,z),
+                      (b-margin,end_b-margin,z),(a+margin,end_a-margin,z)],.031)
+                u,v = end_a,end_b
+                k += 1
+    group("庭台 · 舷边" if garden else "楼船 · 艏艉斜肋")
+    for i in range(BAYS):
+        t0,t1 = tau*i/BAYS,tau*(i+1)/BAYS
+        for k in range(4):
+            a,b = t0+(t1-t0)*k/4,t0+(t1-t0)*(k+1)/4
+            for mat,h,r,d in (("wine",-.196,.332,.139),("brass",-.333,.046,.176),
+                              ("wood",-.414,.112,.145),("rubbed",-.032,.057,.169)):
+                beam(mat,shore(a,z+h),shore(b,z+h),d,r)
+        if not garden:
+            for j in range(2):
+                t = (t0,t0*.5+t1*.5)[j]
+                p = oval(13.15,10.24,6.62,t)
+                q = shore(t,7.96)
+                rod("iron",p,q,.218,8,.164)
+                rod("bronze",p.lerp(q,.84),q,.241,8,.215)
+                rod("wood",oval(13.25,10.42,7.62,t),q,.156,8)
+    if not garden:
+        # Splayed boards between the old copper keel and the extended overhang.
+        for i in range(80):
+            a,b = tau*i/80,tau*(i+1)/80
+            grid("walnut" if i%3 else "wood",[
+                [oval(13.5,10.61,7.31,t).lerp(shore(t,8.18,.25),v) for t in (a,b)]
+                for v in (0,.5,1)],False,True)
+
+
+def climb(origin, end, n, width, timber=True):
+    """Open stringer stair, ascending strictly along one horizontal axis."""
+    p,q = Vector(origin),Vector(end)
+    forward = Vector((q.x-p.x,q.y-p.y,0))
+    run = forward.length/n
+    forward.normalize()
+    side = Vector((-forward.y,forward.x,0))
+    rise = (q.z-p.z)/n
+    angle = atan2(forward.y,forward.x)
+    for i in range(n):
+        c = p.lerp(q,(i+.5)/n)
+        c.z += rise*.5
+        box("walnut" if timber else "rock",c-Vector((0,0,rise*.5+.023)),
+            (run+.006,width,rise-.005),angle)
+        box("plank" if timber else "stone",c-Vector((0,0,.023)),
+            (run+.037,width+.042,.046),angle)
+        beam("brass",c-forward*(run*.5+.008)-side*(width*.48),
+             c-forward*(run*.5+.008)+side*(width*.48),.019,.012)
+    for sign in (-1,1):
+        a,b = [v+side*(width/2-.058)*sign for v in (p,q)]
+        rod("wine",a-Vector((0,0,.045)),b-Vector((0,0,.045)),.112,8)
+        for h,r in ((.34,.033),(.87,.059),(.941,.017)):
+            dz = Vector((0,0,h))
+            rod("brass" if h>.9 else "wood",a+dz,b+dz,r,10)
+        for i in range(n+1):
+            c = a.lerp(b,i/n)
+            rod("red" if i%4==0 else "walnut",c,c+Vector((0,0,.89)),.054 if i%4==0 else .026,8)
+            if i%4==0:
+                ball("brass",c+Vector((0,0,.942)),.073,8,5)
+
+
+def stairs():
+    for left,right in SLOTS:
+        group(("东" if left>0 else "西")+"梯 · 通往水园")
+        center = (left+right)*.5
+        climb((center,BOTTOM,CABIN),(center,LANDING,GARDEN),22,1.38)
+        for x in (left,right):
+            rail((x,BOTTOM,GARDEN),(x,LANDING,GARDEN),6,.97)
+            beam("wood",(x,BOTTOM,12.16),(x,LANDING,12.16),.126,.30)
+        rail((left,BOTTOM,GARDEN),(right,BOTTOM,GARDEN),2,.97)
+        # Leave the cross-hall open under the tall end of the flight.
+        for x in (left+.13,right-.13):
+            column((x,LANDING-.13,CABIN),3.51,.092)
+            rod("wood",(x,LANDING-.13,10.57),(x,1.54,11.35),.068,8)
+
+
+def arcade():
+    group("环船长廊 · 雁翅与半拱")
+    for j in range(BAYS):
+        a,b = j*tau/BAYS,(j+1)*tau/BAYS
+        p,q = shore(a,CABIN,1.02),shore(b,CABIN,1.02)
+        span = (p-q).length
+        bay = j in ORIELS or j+1 in ORIELS
+        if not bay:
+            rail(shore(a,CABIN,.22),shore(b,CABIN,.22),2,.952)
+        # A doubled arch frames the through-view from the day rooms.
+        if j not in (*ORIELS,30):
+            column(p,3.58,.126)
+        for h,d,w,m in ((3.33,.195,.21,"red"),(3.48,.11,.25,"jade"),(3.583,.068,.296,"brass")):
+            up = Vector((0,0,h))
+            beam(m,p+up,q+up,w,d)
+        for k,start,finish in ((j,p,q),(j+1,q,p)):
+            if k in (*ORIELS,30):
+                continue
+            span_end = .91 if (2*j+1-k) in (*ORIELS,30) else .44
+            path = [start.lerp(finish,span_end*(1-cos(t)))+
+                    Vector((0,0,2.33+.91*sin(t))) for t in (k*pi/24 for k in range(13))]
+            tube("wood",path,.085,8)
+            for i in range(2,12,2):
+                v = path[i]
+                rod("red",v,(v.x,v.y,11.729),.037,6)
+        beam("wine",p+Vector((0,0,3.142)),shore(a,11.54,.255),.204,.157)
+        if (j%3 == 1 or j in (29,31)) and not bay:
+            lantern(*shore(a,11.54,.341),.853,"wax")
+        if j%10 in (2,3,7,8) and not bay:
+            # A continuous sill and flanking lattice leave the middle open to the view.
+            for u in (.14,.86):
+                c = p.lerp(q,u)
+                for k in range(-2,3):
+                    t = c+(q-p).normalized()*(k*.064)
+                    rod("wood",t,t+Vector((0,0,3.29)),.021,6)
+            for h in (.72,.913,2.88):
+                up = Vector((0,0,h))
+                beam("wine",p+up,q+up,.121,.102)
+        # Low raking rafter tails and a slate drip course outside the deck.
+        def tip(t,u):
+            return shore(t,11.94-.59*u+.25*u*u,.23-1.16*u)
+        grid("blue",[[tip(a+(b-a)*k/16,u) for k in range(17)]
+                     for u in (0,.25,.5,.75,1)],True,True)
+        for k in range(round(span/.179)):
+            t = a+(b-a)*k/round(span/.179)
+            tube("tile",[tip(t,v) for v in (0,.25,.5,.75,1)],.048,7)
+            rod("wood",tip(t,0)-Vector((0,0,.141)),tip(t,.97)-Vector((0,0,.114)),.044,7)
+        path = [tip(a+(b-a)*k/6,1) for k in range(7)]
+        tube("wine",[v-Vector((0,0,.098)) for v in path],.086,7)
+        tube("brass",path,.028,6)
+
+
+def moon_seats():
+    """Open a pair of balustrade spans for each walk-in bay."""
+    for k in ORIELS:
+        group("揽月 · 舷外美人靠 " + str(k))
+        a = k*tau/BAYS
+        p = shore(a,CABIN)
+        edge = shore(a+tau/BAYS,CABIN,.22)-shore(a-tau/BAYS,CABIN,.22)
+        angle,w = atan2(edge.y,edge.x),edge.length*.5
+        at = facade(p.x,p.y,angle)
+        v = 2.43
+        plan = [(-w,-.74),(-w,1.38),(-1.44,v),(1.44,v),(w,1.38),(w,-.74)]
+        for z,m,d,scale in ((8.428,"plank",.211,1),(8.234,"brass",.068,1.022),
+                            (8.173,"wine",.232,.985),(7.947,"bronze",.112,.964)):
+            panel(m,[at(x*scale,y*scale,z) for x,y in plan],d)
+        for j,((x,y),(r,t)) in enumerate(zip(plan,plan[1:])):
+            if j!=2:
+                rail(at(x,y,8.427),at(r,t,8.427),2,.917)
+            if j:
+                column(at(x,y,8.428),2.66,.093)
+                rod("wood",at(x*.8,-.89,6.92),at(x,y,7.98),.159,8,.103)
+                rod("gold",at(x*.8,-.89,6.92),at(x*.83,-.68,7.067),.166,8)
+            beam("jade",at(x,y,11.035),at(r,t,11.035),.172,.182)
+        for h,r,d,m in ((8.632,2.81,.424,"walnut"),(8.869,2.86,.074,"wood"),
+                        (8.956,2.6,.098,"indigo")):
+            box(m,at(0,v-.324,h),(r,.59,d),angle)
+        for s in (-1,1):
+            ball("leather",at(s*.932,v-.34,9.093),(.312,.244,.117),12,7,angle)
+            lantern(*at(s*1.51,1.58,11.11),.78,"wax")
+            # Vertical lattice terminates at the opening rather than crossing it.
+            for i in range(13):
+                t = 1.365-i*.093
+                dz = sqrt(max(0,1.12**2-t*t))
+                for z,h in ((8.48,9.84-dz),(9.84+dz,11.054)):
+                    rod("wood",at(t*s,v,z),at(t*s,v,h),.023,7)
+        for m,r,t in (("wine",1.164,.078),("brass",1.09,.023)):
+            torus(m,at(0,v,9.84),(-sin(angle),cos(angle),0),r,t,64,8)
+        for z in (9.21,9.52):
+            beam("red",at(-1.47,v,z),at(1.47,v,z),.078,.081)
+        for i in range(-6,7):
+            rod("wood",at(.206*i,v,8.88),at(.206*i,v,9.54),.021,7)
+        # A hipped canopy folds over the corners and tucks under the main drip course.
+        def canopy(x,y,t):
+            return at(x*(1.096-.39*t),y*(1.116-.62*t),11.17+.314*t+.196*t*t
+                      +.076*(abs(x)/w)**3*(1-t))
+        for (x,y),(r,h) in zip(plan,plan[1:]):
+            n = round(6*sqrt((x-r)**2+(y-h)**2))
+            paths = [[canopy(x+(r-x)*u/n,y+(h-y)*u/n,i/6) for u in range(n+1)] for i in range(7)]
+            grid("tile",paths,True,True)
+            tube("red",[q-Vector((0,0,.059)) for q in paths[0]],.069,7)
+            for j in range(n):
+                tube("roll",[row[j] for row in paths],.046,7)
+        panel("blue",[canopy(x,y,1) for x,y in plan],.108)
+
+
+def salons():
+    # Four sets of partitions around a cross passage. v increases towards the open gallery.
+    for i,(title,w,back,front) in enumerate((("南茶",4.75,1.1,7),("东图",3.60,8.18,12.04),
+                                            ("北琴",4.75,1.1,7),("西酿",3.60,8.18,12.04))):
+        group(title+" · 通廊与支摘窗")
+        a = i*pi/2
+        at = facade(0,0,a)
+        d,mid = front-back,(back+front)*.5
+        for side in (-1,1):
+            u = side*(w+1)*.5
+            box("ivory",at(u,back,10.206),(w-1,.12,3.61),a)
+            box("ivory",at(w*side,mid,10.206),(.12,d,3.61),a)
+            for z,h,m,t in ((8.78,.76,"plank",.147),(9.20,.093,"walnut",.166),
+                            (8.49,.168,"jade",.179),(11.44,.29,"wood",.147),
+                            (11.58,.052,"brass",.158)):
+                box(m,at(w*side,mid,z),(t,d,h),a)
+                box(m,at(u,back,z),(w-1,t,h),a)
+            for v in (back,mid,front):
+                column(at(w*side,v,CABIN),3.57,.103)
+            column(at(side,back,CABIN),3.40,.09)
+            for r,m in ((.61,"walnut"),(.56,"gold")):
+                tube(m,[at(side*(.32+r*sin(k*pi/24)),back,10.35+r*cos(k*pi/24))
+                        for k in range(13)],.043 if m=="walnut" else .017,7)
+            # A propped-up panel with a narrow fixed pier, above an open window.
+            u = side*(w-.64)
+            box("walnut",at(u,front,8.78),(1.12,.111,.76),a)
+            box("jade",at(u,front,9.17),(1.24,.256,.096),a)
+            for j in range(3):
+                box("plank",at(u+side*(j-1)*.343,front,8.795),(.312,.151,.52),a)
+            column(at(side*(w-1.25),front,CABIN),3.31,.071)
+            for k in range(-6,7):
+                m = "wine" if k in (-6,6) else "wood"
+                x = u+k*.086
+                rod(m,at(x,front,11.35),at(x,front+.86,10.72),.032 if abs(k)==6 else .014,7)
+            for t in (0,.182,.84,1):
+                v,h = front+.86*t,11.35-.63*t
+                beam("red",at(u-.55,v,h),at(u+.55,v,h),.068,.054)
+            for k in (-1,1):
+                rod("brass",at(u+k*.504,front,9.97),at(u+k*.504,front+.86,10.72),.021,8)
+            lantern(*at(side*(w-1.62),front+.056,11.53),.81,"wax")
+        box("walnut",at(0,back,11.42),(2.15,.187,.92),a)
+        box("jade",at(0,back,11.17),(1.95,.208,.28),a)
+        for v in (back,mid,front):
+            box("wood",at(0,v,11.827),(2*w+.3,.238,.365),a)
+            box("gold",at(0,v,11.662),(2*w+.139,.25,.031),a)
+        for k in range(-7,8):
+            box("walnut",at(k*w/7,mid,11.974),(.094,d,.184),a)
+        box("wine",at(0,front,11.52),(2*w,.192,.24),a)
+        for k in range(-12,13):
+            t = (w-.24)/12
+            for side in (-1,1):
+                p = at(k*t,front,11.406)
+                rod("plank",p,at(k*t+side*t*.5,front,11.21),.025,6)
+        box("red",at(0,front,11.206),(2*w,.126,.085),a)
+
+
+def vintages():
+    group("西舱 · 酒瓮与封泥")
+    rng = random.Random(403)
+    for side in (-1,1):
+        for j in range(3):
+            x = -8.81-1.19*j
+            for k in range(2):
+                y = side*(1.61+k*1.229)
+                s = rng.uniform(.79,1.1)
+                c = (x,y,CABIN)
+                lathe("jade" if (j+k)%2 else "leather",c,
+                      [(r*s,h*s) for r,h in ((.265,0),(.29,.14),(.447,.51),(.46,.77),
+                       (.415,.88),(.244,1.013),(.229,1.14),(.256,1.165),(.252,1.19),(0,1.19))],24)
+                for z,r in ((.26,.353),(.79,.464),(.84,.449)):
+                    torus("scroll",(x,y,CABIN+z*s),(0,0,1),r*s,.013,24,5)
+                grid("cinnabar", [[(x+s*r*cos(t),y+s*r*sin(t),CABIN+s*(h+b*sin(6*t+j)))
+                      for t in (tau*a/32 for a in range(33))]
+                      for r,h,b in ((.302,1.003,.038),(.247,1.086,0),(.28,1.203,.007),(.007,1.21,0))])
+                torus("gold",(x,y,CABIN+1.082*s),(0,0,1),.254*s,.018,24,6)
+
+
+def salon():
+    group("南舱 · 曲背圈椅与晚茶")
+    rng = random.Random(286)
+    up = (0, 0, 1)
+
+    def chair(x, y, a, z):
+        def p(u, v, h):
+            return x+u*cos(a)-v*sin(a), y+u*sin(a)+v*cos(a), z+h
+
+        for i in (-1, 1):
+            for j in (-1, 1):
+                foot = p(.28*i,.24*j,0)
+                rod("walnut",foot,p(.257*i,.213*j,.45),.024,10,.03)
+                rod("brass",foot,p(.278*i,.238*j,.036),.025)
+            rod("wood",p(.27*i,-.23,.19),p(.27*i,.23,.19),.019)
+            rod("walnut",p(-.27,.23*i,.14),p(.27,.23*i,.14),.018)
+            tube("walnut",[p(i*u,v,h) for u,v,h in
+                           ((.256,.21,.4),(.25,.222,.69),(.229,.18,.901))],.022)
+            rod("walnut",p(.25*i,-.21,.445),p(.273*i,-.167,.787),.021)
+        for h,w,d,b,m in ((.409,.577,.48,.05,"walnut"),(.44,.626,.545,.02,"wood"),
+                          (.456,.585,.512,.016,"walnut"),(.486,.452,.377,.05,"leather")):
+            box(m,p(0,0,h),(w,d,b),a)
+        tube("wood",[p(.317*sin(t),.295*cos(t)-.016,.855+.095*cos(t)+.039*min(0,cos(t)))
+                     for t in ((i-20)*.117 for i in range(41))],.028,12)
+        for i in (-1,1):
+            ball("walnut",p(.228*i,-.222,.762),.034)
+            tube("wood",[p(.079*i,v,h) for v,h in
+                         ((.075,.456),(.137,.571),(.152,.696),(.218,.88),(.27,.95))],.014)
+        grid("walnut",[[p(u,v,h) for u in (-.075,.075)] for v,h in
+                        ((.075,.456),(.137,.571),(.152,.696),(.218,.88),(.27,.95))])
+        torus("brass",p(0,.173,.791),(sin(a),-cos(a),.35),.047,.004,20,6)
+
+    def table(x,y,z,w,d):
+        for i in (-1,1):
+            for j in (-1,1):
+                u,v = x+i*(w/2-.081),y+j*(d/2-.081)
+                box("walnut",(u,v,z+.366),(.072,.072,.716))
+                box("wood",(u,v,z+.043),(.083,.083,.086))
+                box("brass",(u,v,z+.087),(.082,.082,.008))
+                for a,b in ((-i,0),(0,-j)):
+                    tube("wood",[(u+a*k,v+b*k,z+h) for k,h in
+                                 ((0,.464),(.058,.474),(.078,.557),(.156,.588),(.197,.65))],.016)
+            box("wood",(x,y+i*(d/2-.082),z+.658),(w-.15,.058,.098))
+            box("walnut",(x+i*(w/2-.082),y,z+.658),(.058,d-.15,.098))
+            box("walnut",(x+i*(w/2-.082),y,z+.215),(.036,d-.16,.037))
+        for h,delta,b,m in ((.713,.067,.032,"walnut"),(.735,.012,.013,"brass"),(.757,.0,.032,"wood")):
+            box(m,(x,y,z+h),(w-delta,d-delta,b))
+        return z+.773
+
+    box("indigo",(-2.76,-4.995,8.408),(3.36,3.12,.016))
+    for i in (-1,1):
+        for d,m,r in ((0,"linen",.016),(.08,"leather",.078),(.17,"scroll",.012)):
+            box(m,(-2.76+i*(1.64-d),-4.995,8.417),(r,3.04-2*d,.002))
+            box(m,(-2.76,-4.995+i*(1.52-d),8.417),(3.28-2*d,r,.002))
+        chair(-2.76+i*1.14,-4.785,-i*1.22,8.416)
+        for k in range(17):
+            box("linen",(-2.76+.16*(k-8),-4.995+i*1.245,8.418),(.05,.05,.003),pi/4)
+    h = table(-2.76,-5.082,8.416,1.36,.855)
+    box("linen",(-2.76,-5.082,h+.003),(.445,.866,.006))
+    box("walnut",(-2.76,-5.082,h+.023),(.625,.405,.036))
+    for i in range(15):
+        box("wood",(-3.04+.04*i,-5.082,h+.046),(.031,.377,.01))
+    for i in (-1,1):
+        x = -2.76+i*.442
+        lathe("porcelain",(x,-5.142,h),[(0,0),(.042,0),(.082,.014),(.079,.019),(0,.01)])
+        lathe("porcelain",(x,-5.142,h+.01),[(0,0),(.027,0),(.028,.008),(.043,.022),
+              (.054,.064),(.05,.065),(.045,.05),(0,.05)])
+        rod("bronze",(x,-5.142,h+.059),(x,-5.142,h+.063),.046,24)
+    x,y,z = -2.76,-5.082,h+.051
+    lathe("red",(x,y,z),[(0,0),(.071,0),(.101,.047),(.102,.093),(.081,.127),(.055,.13),
+                         (.056,.14),(.069,.146),(.054,.155),(.014,.163),(.021,.177),(0,.187)])
+    tube("red",[(x+a,y,z+b) for a,b in ((.071,.037),(.126,.057),(.15,.126),(.193,.142))],
+         [.034,.029,.016,.018],14)
+    tube("red",[(x-.078-.087*sin(pi*j/16),y,z+.081+.049*cos(pi*j/16)) for j in range(17)],.013,10)
+
+    group("南舱 · 四折山屏与辛夷瓶")
+    for j in range(4):
+        a = (-1)**j*.317
+        x = -2.76+(j-1.5)*.76*cos(a)
+        for u in (-.36,.36):
+            box("walnut",(x+u*cos(a),-2.58+u*sin(a),9.52),(.04,.057,2.24),a)
+        for h in (8.55,8.955,10.605):
+            box("wood",(x,-2.58,h),(.71,.065,.067),a)
+        box("walnut",(x,-2.58,8.755),(.698,.03,.38),a)
+        box("linen",(x,-2.58,9.78),(.687,.022,1.59),a)
+        # One continuous folded landscape in three shallow relief planes.
+        for k,m in enumerate(("sand","aqua","jade")):
+            rows = [[],[]]
+            for i in range(25):
+                u = (i/24-.5)*.684
+                t = j+i/24
+                f = .015+.004*k
+                peak = 9.91-.316*k+.136*cos(4*t+2*k)+.1*sin(7*t+k)+rng.uniform(-.041,.041)
+                for row,height in zip(rows,(8.981,peak)):
+                    row.append((x+u*cos(a)+f*sin(a),-2.58+u*sin(a)-f*cos(a),height))
+            grid(m,rows)
+    x,y = -4.071,-3.145
+    h = table(x,y,8.4,.575,.537)
+    lathe("porcelain",(x,y,h),[(0,0),(.098,0),(.116,.065),(.168,.245),(.151,.329),
+          (.078,.412),(.062,.48),(.069,.548),(.091,.569),(.084,.578),(.054,.545),(.048,.431),(0,.364)])
+    for k in range(4):
+        branch = []
+        for j in range(8):
+            t = j/7
+            p = (x+.56*t*t*(k-1.2)/2+.05*t*sin(j),y-.221*t*t*(k%3),h+.436+t*(.659+.217*(k%3)))
+            branch.append(p)
+            if j >= 4:
+                q = (p[0]+.135*(-1)**(j+k),p[1]-.061,p[2]+.133)
+                rod("bark",p,q,.007,7,.003)
+                for i in range(6):
+                    a = i*tau/6
+                    ball("blush" if i%2 else "pink",(q[0]+.024*cos(a),q[1]+.024*sin(a),q[2]+.025),
+                         (.026,.016,.036+.009*(i%2)),8,5,a)
+                ball("leaf",(q[0]-.034,q[1],q[2]-.041),(.069,.024,.013),8,5,.43)
+        tube("bark",branch,[.018-.002*i for i in range(8)])
+
+    group("南舱 · 博古架与摊开的画卷")
+    def volumes(x,y,z,n):
+        for i in range(n):
+            u = x+rng.uniform(-.018,.018)
+            v = y+rng.uniform(-.015,.015)
+            box("scroll",(u,v,z+.018),(.351,.241,.032))
+            for b in (.002,.036):
+                box("indigo" if i%3 else "jade",(u,v,z+b),(.36,.25,.004))
+            for s in (-1,1):
+                box("leather",(u+s*.114,v,z+.019),(.012,.255,.038))
+            z += .038
+
+    for i in range(4):
+        box("walnut",(1.227+i,-2.62,9.58),(.073,.553,2.36))
+    for i in range(3):
+        x = 1.727+i
+        box("wood",(x,-2.38,9.58),(.99,.05,2.26))
+        for s in (-1,1):
+            box("wood",(x+s*.231,-2.84,8.742),(.452,.052,.517))
+            box("walnut",(x+s*.231,-2.87,8.742),(.37,.024,.439))
+            torus("gold",(x+s*.079,-2.907,8.78),(0,1,0),.037,.008,16,6)
+            ball("brass",(x+s*.079,-2.89,8.814),.022)
+        for j in range(3):
+            z = 9.055+j*.547
+            volumes(x-.218,-2.651,z,3+(i+j*2)%6)
+            if (i+j)%2:
+                volumes(x+.214,-2.691,z,7-i)
+            else:
+                lathe("porcelain" if i!=1 else "bronze",(x+.213,-2.655,z),[(0,0),(.07,0),
+                      (.111,.124),(.097,.189),(.052,.237),(.048,.299),(.071,.32),(.061,.324),(.04,.29)])
+    for z in (8.45,9.03,9.577,10.124,10.671,10.76):
+        box("wood",(2.727,-2.62,z),(3.164,.592,.05))
+        box("walnut",(2.727,-2.916,z),(3.195,.032,.033))
+    chair(2.818,-4.338,.166,8.4)
+    h = table(2.76,-5.303,8.4,2.395,.981)
+    volumes(1.941,-5.174,h,4)
+    box("scroll",(2.77,-5.39,h+.004),(.917,.468,.008))
+    for s in (-1,1):
+        for m,d,r in (("walnut",.287,.017),("scroll",.235,.034)):
+            rod(m,(2.77+s*.469,-5.39-d,h+.033),(2.77+s*.469,-5.39+d,h+.033),r,20)
+    box("silk",(3.119,-5.232,h+.009),(.039,.038,.002))
+    lathe("walnut",(3.573,-5.13,h),[(0,0),(.081,0),(.086,.181),(.076,.181),(.069,.029),(0,.026)])
+    for i in range(9):
+        a = tau*i/9
+        b = Vector((3.573+.114*cos(a),-5.13+.114*sin(a),h+rng.uniform(.287,.41)))
+        rod("wood",(3.573,-5.13,h+.03),b,.008)
+        rod("ink",b,b+Vector((.021*cos(a),.021*sin(a),.058)),.011,9,.001)
+    ball("ink",(3.538,-5.563,h+.021),(.131,.086,.027),20)
+
+
+def cabin():
+    group("北舱 · 结绶罗帐与拔步榻")
+
+    # Wooden rails sit proud of a recessed apron. The stool and footboard echo it.
+    def frame(x,y,w,d,h):
+        z = 8.4+h
+        for sign in (-1,1):
+            for side in (-1,1):
+                a,b = x+sign*(w/2-.078),y+side*(d/2-.074)
+                box("walnut",(a,b,z-h/2),(.066,.066,h))
+                box("brass",(a,b,8.423),(.069,.069,.04))
+                box("wood",(a,b,z-.14),(.081,.081,.045))
+            box("wine",(x,y+sign*(d/2-.078),z-.091),(w-.16,.046,.082))
+            box("wine",(x+sign*(w/2-.078),y,z-.091),(.046,d-.16,.082))
+            box("wood",(x,y+sign*(d/2-.056),z-.123),(w-.18,.022,.017))
+        box("walnut",(x,y,z-.035),(w,d,.07))
+        box("wood",(x,y,z-.052),(w+.014,d+.014,.014))
+
+    x,y = 3.02,3.36
+    frame(x,y,2.68,1.92,.55)
+    frame(x,4.58,1.3,.38,.19)
+    for s in (-1,1):
+        a = x+1.245*s
+        for b in (2.51,4.21):
+            rod("wood",(a,b,8.94),(a,b,11.08),.046,16)
+            for z in (9.29,10.73,11):
+                rod("brass",(a,b,z),(a,b,z+.036),.049,16)
+        box("wine",(a,y,9.14),(.05,1.7,.33))
+        box("wood",(a,y,9.325),(.082,1.76,.051))
+        box("walnut",(a,y,10.96),(.078,1.74,.17))
+        for k in range(5):
+            b = y+.31*(k-2)
+            box("wood",(a,b,9.14),(.065,.27,.246))
+            box("red",(a,b,9.14),(.069,.22,.205))
+    box("wine",(x,2.49,9.2),(2.49,.08,.48))
+    box("wood",(x,y,11.067),(2.69,1.91,.06))
+    box("brass",(x,y,11.04),(2.7,1.92,.009))
+    for b in (2.51,4.21):
+        for z in (10.78,11):
+            box("wine",(x,b,z),(2.57,.075,.067))
+        for k in range(-6,7):
+            a = x+.183*k
+            for s in (-1,1):
+                rod("wood",(a,b,10.8),(a+s*.09,b,10.89),.012,6)
+                rod("wood",(a,b,10.98),(a+s*.09,b,10.89),.012,6)
+            ball("gold",(a+.091,b,10.89),.019,8,5)
+    # Pleated silk. The inner selvage billows out again below the cord.
+    grid("indigo",[[(x+1.21*(j/40-1),2.574+.025*sin(j*1.7),z)
+                    for j in range(81)] for z in (9.34,10.99)])
+    for s in (-1,1):
+        def fold(u,t):
+            width = .105+.46*(abs(t-.37)*1.58)**1.4
+            return (x+s*(1.255-u*width),4.288+(.024+.047*abs(t-.37))*sin(26*u+1.5*t),
+                    8.94+2.073*t+.02*cos(26*u)*(1-t))
+        rows = [[fold(j/36,k/24) for j in range(37)] for k in range(25)]
+        grid("linen",rows,flip=s<0)
+        tube("rose",[row[-1] for row in rows],.012)
+        for t in (.353,.378):
+            tube("gold",[(a,b+.011,z) for a,b,z in (fold(i/20,t) for i in range(21))],.012)
+        a,b,z = fold(1,.365)
+        tube("gold",[(a,b,z),(a-s*.048,b+.046,z-.058),(a-s*.05,b+.06,z-.13)],.007)
+        ball("gem",(a-s*.05,b+.06,z-.14),.026)
+        rod("silk",(a-s*.05,b+.06,z-.16),(a-s*.05,b+.06,z-.31),.014,10,.037)
+
+    box("linen",(x,y,9.017),(2.36,1.58,.132))
+    def quilt(u,v):
+        return (x+.245+.91*u,y+.83*v,9.087+.108*(1-v**8)*(1-u**12)
+                -.135*max(v,0)**24+.012*sin(17*u+v*3)*cos(8*v-u))
+    rows = [[quilt(j/24-1,k/32-1) for j in range(49)] for k in range(65)]
+    grid("rose",rows)
+    for j in (0,-1):
+        hem = [r[j] for r in rows]
+        grid("rose",[hem,[(a,b,9.062) for a,b,z in hem]],flip=j==0)
+    tube("leather",rows[-1],.012)
+    for k in (3,5,55,56,60):
+        tube("paper",rows[k],.006,6)
+    for i in range(7):
+        for j in range(4):
+            u,v = -.8+i*.26,-.61+j*.35
+            tube("blush",[quilt(u+.081*cos(t*pi/2),v+.131*sin(t*pi/2))
+                          for t in range(4)],.0045,5,True)
+    rod("indigo",(2.105,2.93,9.206),(2.105,3.79,9.206),.128,32)
+    for b in (2.945,3.73):
+        rod("leather",(2.105,b,9.206),(2.105,b+.036,9.206),.13,32)
+    torus("gold",(2.105,3.793,9.206),(0,1,0),.093,.005)
+
+    group("北舱 · 衣箱与月影折屏")
+    for h,w,height,key in ((.08,.564,.08,"walnut"),(.385,.54,.305,"leather"),
+                           (.504,.56,.119,"wine"),(.536,.58,.032,"wood")):
+        box(key,(4.22,5.73,8.4+h-height/2),(w,1.17,height))
+    for b in (5.245,6.215):
+        box("brass",(4.22,b,8.686),(.585,.042,.507))
+    rod("gold",(3.92,5.73,8.755),(3.961,5.73,8.755),.078,20)
+    torus("brass",(3.914,5.73,8.72),(1,0,0),.053,.008,18)
+    for k,key in enumerate(("indigo","linen","aqua")):
+        box(key,(4.215,5.9,8.963+.054*k),(.44,.55-.04*k,.054),.047*k)
+
+    # Lacquer-framed folding screen with a moon and a single spreading plum branch.
+    for k in range(-2,3):
+        a,b = -2.86+.553*k,2.61
+        angle = .32 if k%2 else -.32
+        box("walnut",(a,b,9.545),(.582,.058,2.15),angle)
+        for z,h,key in ((9.04,.28,"wood"),(9.972,1.452,"linen"),(9.214,.03,"brass")):
+            box(key,(a,b,z),(.493,.067,h),angle)
+        for s in (-1,1):
+            box("wood",(a+s*.254*cos(angle),b+s*.254*sin(angle),9.53),(.039,.085,2.26),angle)
+        if k==1:
+            rod("gold",(a,b,10.36),(a-.014,b+.044,10.36),.181,36)
+        def panel(u,z):
+            return (a+u*cos(angle)-.047*sin(angle),b+u*sin(angle)+.047*cos(angle),z)
+        base = 9.65+.118*k
+        tube("bark",[panel(-.244,base-.059),panel(-.04,base+.02),
+                     panel(.146,base-.012),panel(.244,base+.059)],.017-.004*k,7)
+        for s in (-1,1):
+            p = [panel(-.04,base+.02),panel(.15*s,base+.23),
+                 panel(.09*s,base+.28),panel(.18*s,base+.42-.06*s)]
+            tube("bark",p,[.011,.009,.006,.002],6)
+            for i,pt in enumerate(p[1:]):
+                ball("pink" if i else "rose",pt,.031-i*.004,8,5)
+                ball("blush",(pt[0]+.031,pt[1],pt[2]-.02),.016,8,5)
+
+    group("北舱 · 临风七弦")
+    frame(-2.89,5.88,2.48,.742,.764)
+    frame(-2.81,5.038,.65,.43,.432)
+    box("indigo",(-2.81,5.038,8.861),(.59,.4,.058))
+    for a in (-3.42,-2.37):
+        box("leather",(a,5.86,9.176),(.098,.174,.024))
+    # Tail, waists and shoulders of the zither, with thin raised strings and thirteen studs.
+    radii = [(-.65,.081),(-.598,.083),(-.55,.072),(-.48,.076),(-.424,.093),
+             (-.32,.095),(-.268,.084),(-.205,.082),(-.13,.099),(.29,.119),
+             (.355,.131),(.405,.132),(.46,.122),(.485,.097),(.626,.103)]
+    mesh("ink",[(a-2.91,5.86+r*cos(tau*j/24),9.234+.05*sin(tau*j/24))
+                for a,r in radii for j in range(24)],
+         [*strips(24,len(radii)),tuple(reversed(range(24))),tuple(range(24*(len(radii)-1),24*len(radii)))],True)
+    for a in (-3.513,-2.368):
+        box("wood",(a,5.86,9.285),(.014,.133,.032))
+    for j in range(-3,4):
+        rod("ivory",(-3.518,5.86+j*.009,9.302),(-2.362,5.86+j*.017,9.302),.0015,5)
+    for frac in (1/8,1/6,1/5,1/4,1/3,2/5,1/2,3/5,2/3,3/4,4/5,5/6,7/8):
+        a = -3.513+frac*1.145
+        ball("ivory",(a,5.923,9.274 if frac>.44 else 9.266),.007,8,5)
+    lathe("porcelain",(-3.877,6.022,9.164),
+          [(0,0),(.079,0),(.065,.04),(.107,.114),(.096,.164),(.049,.233),
+           (.045,.31),(.059,.327),(.044,.327),(.037,.28),(0,.205)],24)
+    for k in range(3):
+        box("indigo",(-1.986,5.916,9.18+k*.032),(.307,.406,.032),k*.078)
+        box("scroll",(-1.985,5.916,9.18+k*.032),(.308,.408,.022),k*.078)
+    box("scroll",(-2.075,6.017,9.261),(.046,.151,.002),.156)
+
+
+def chart():
+    group("东舱 · 行山绘水案")
+    rng = random.Random(782)
+
+    def stand(x,y,w,d):
+        box("walnut",(x,y,9.14),(w,d,.08))
+        box("brass",(x,y,9.115),(w+.004,d+.004,.009))
+        for a in (-1,1):
+            xx, yy = x+a*(w/2-.1), y+a*(d/2-.1)
+            box("wood",(xx,y,9.035),(.05,d-.21,.13))
+            box("wood",(x,yy,9.035),(w-.21,.05,.13))
+            box("walnut",(x,yy,8.56),(w-.2,.04,.06))
+            for b in (-1,1):
+                cx = x+b*(w/2-.1)
+                box("walnut",(cx,yy,8.75),(.082,.082,.7))
+                box("brass",(cx,yy,8.436),(.088,.088,.072))
+                tube("wood",[(cx-b*t*t*.26,yy,8.76+.23*(2*t-t*t))
+                             for t in [j/10 for j in range(11)]],.022)
+
+    stand(10.22,-2.21,1.26,2.32)
+    box("indigo",(10.22,-2.21,9.187),(1.12,2.18,.014))
+    box("scroll",(10.22,-2.21,9.197),(.94,1.78,.006))
+    for x in (9.78,10.66):
+        box("brass",(x,-2.21,9.201),(.009,1.7,.002))
+    for y in (-3.1,-1.32):
+        rod("wood",(9.66,y,9.247),(10.78,y,9.247),.026,16)
+        rod("scroll",(9.75,y,9.247),(10.69,y,9.247),.053,32)
+        for x in (9.71,10.73):
+            torus("gold",(x,y,9.247),(1,0,0),.026,.006,16)
+
+    # 叠色小山片绕开中线河湾
+    def bend(t):
+        return 10.22+.104*sin(7*t+.4)+.032*sin(15*t)
+
+    for s in (-1,1):
+        for j in range(6):
+            t = (j-2.5)*.252
+            x = bend(t)+s*.212
+            h = rng.uniform(.072,.245)
+            for k,mat in enumerate(("jade","gem","aqua","porcelain","ivory")):
+                profile = []
+                for i in range(28):
+                    u = tau*i/28
+                    f = (1-k*.18)*(1+.14*sin(5*u+j)+.095*cos(3*u+k*.21))
+                    profile.append((x+.098*f*cos(u)+.005*k,t-2.21+.123*f*sin(u)))
+                z = 9.2+k*h/5
+                points = [(a,b,c) for c in (z,z+h/5) for a,b in profile]
+                mesh(mat,points,[*strips(28,2),tuple(reversed(range(28))),tuple(range(28,56))])
+    for dx in (-.025,0,.025):
+        tube("indigo",[(bend(i*.01)+dx,i*.01-2.21,9.202) for i in range(-79,80)],
+             .009 if not dx else .003,5)
+    for t in (-.69,-.21,.18,.57):
+        x,y = bend(t),t-2.21
+        rod("brass",(x,y,9.2),(x,y,9.334),.005)
+        ball("silk",(x,y,9.334),.021)
+        box("silk",(x+.033,y,9.291),(.066,.006,.037))
+    lathe("ink",(10.43,-3.246,9.18),[(0,0),(.08,0),(.081,.031),(.067,.037),(.058,.019),(0,.019)])
+    for x in (9.97,10.04):
+        rod("wood",(x,-3.28,9.196),(x+.23,-3.237,9.196),.008)
+        rod("ink",(x+.23,-3.237,9.196),(x+.284,-3.227,9.196),.011,10,.001)
+
+    group("东舱 · 星经架与藏卷")
+    stand(10.31,2.27,1.29,1.58)
+    x,y = 10.31,2.27
+    lathe("bronze",(x,y,9.18),[(0,0),(.42,0),(.43,.046),(.36,.094),(.2,.114),
+                                (.12,.23),(.16,.31),(.105,.39),(.105,.399),(0,.399)],48)
+    for h,r in ((.061,.405),(.305,.154),(.413,.109)):
+        torus("gold",(x,y,9.18+h),(0,0,1),r,.01)
+    c = Vector((x,y,10.04))
+    ball("indigo",c,.472,48,28)
+    axis = Vector((.14,.441,.886)).normalized()
+    u,v = basis(axis)
+    for j in range(6):
+        t = j*pi/6
+        torus("brass",c,u*cos(t)+v*sin(t),.472,.004,64,5)
+    for j in range(-3,4):
+        t = j*pi/8
+        torus("gold",c+axis*(.472*sin(t)),axis,.472*cos(t),.005,64,5)
+    for j in range(145):
+        d = Vector((rng.gauss(0,1),rng.gauss(0,1),rng.gauss(0,1))).normalized()
+        ball("pearl",c+d*.472,rng.uniform(.005,.015),7,4)
+    torus("brass",c,(1,0,0),.663,.03,80)
+    torus("gold",c,(0,0,1),.601,.016,80)
+    torus("bronze",c,axis,.528,.018,80)
+    for s in (-1,1):
+        rod("gold",c+axis*(s*.47),c+axis*(s*.69),.021)
+        ball("gold",c+axis*(s*.688),.042)
+    for j in range(72):
+        d = Vector((0,cos(tau*j/72),sin(tau*j/72)))
+        rod("gold",c+d*.679,c+d*(.734 if j%6==0 else .701),.009,6)
+
+    for y in (-2.26,2.26):
+        box("walnut",(8.365,y,9.612),(.041,2.12,2.424))
+        for j in range(6):
+            z = 8.425+.471*j
+            box("wood",(8.589,y,z),(.48,2.18,.05))
+            if j==5:
+                break
+            for k in range(5):
+                yy = y-1.052+k*.526
+                box("walnut",(8.59,yy,z+.2355),(.46,.04,.421))
+                if k==4:
+                    continue
+                yy += .263
+                if j<2:
+                    box("wood",(8.6,yy,z+.232),(.45,.466,.386))
+                    box("walnut",(8.832,yy,z+.232),(.02,.408,.32))
+                    box("linen",(8.845,yy,z+.312),(.009,.158,.058))
+                    torus("gold",(8.873,yy,z+.193),(1,0,0),.051,.009,20)
+                    rod("brass",(8.837,yy,z+.244),(8.88,yy,z+.244),.017)
+                elif (j+k)%3:
+                    for i in range(6):
+                        cy = yy-.145+(i%3)*.145
+                        cz = z+.095+(i//3)*.14
+                        r = rng.uniform(.057,.069)
+                        rod(rng.choice(("scroll","linen","leather")),(8.4,cy,cz),(8.79,cy,cz),r,14)
+                        rod("walnut",(8.79,cy,cz),(8.845,cy,cz),.021)
+                else:
+                    lathe("porcelain",(8.595,yy,z+.025),[(0,0),(.094,0),(.115,.045),(.134,.173),
+                          (.119,.216),(.07,.268),(.064,.32),(.077,.344),(.054,.344),(.053,.26),(0,.055)])
+                    torus("indigo",(8.595,yy,z+.345),(0,0,1),.064,.005)
+
+
+def terraces():
+    group("园墙 · 回纹栏")
+    for k in range(BAYS):
+        rail(shore(k*tau/BAYS,GARDEN,.32),shore((k+1)*tau/BAYS,GARDEN,.32),2,.972,True)
+    group("东台 · 登临长阶")
+    h = GARDEN+1.44
+    outline = [(11.9,-2.68,h),(16.98,-2.68,h),(18.44,-1.46,h),(18.44,1.46,h),
+               (16.98,2.68,h),(11.9,2.68,h)]
+    for z,d,m,f in ((h-.142,1.298,"rock",.973),(h,.142,"stone",1),
+                    (h-.215,.073,"brass",.993),(h-1.25,.19,"stone",1)):
+        panel(m,[(15.17+(x-15.17)*f,y*f,z) for x,y,_ in outline],d)
+    for p,q in zip(outline,outline[1:]):
+        rail(p,q,max(2,round((Vector(q)-Vector(p)).length/1.26)),1,True)
+        for k in range(4):
+            c = Vector(p).lerp(Vector(q),k/4)
+            column((c.x,c.y,GARDEN),1.36,.093)
+    for s in (-1,1):
+        rail((11.9,1.22*s,h),(11.9,2.68*s,h),2,.98,True)
+    climb((9.03,0,GARDEN),(11.9,0,h),9,2.42,False)
+
+    group("西台 · 折梯与听雨廊")
+    x,y = -11.23,2.09
+    # A double landing: the visitor turns left, passes the sail and comes in
+    # behind the teahouse. Full-size clearances are preserved under each beam.
+    low,high = 14.46,17.04
+    for z,w,d,c,b in ((low,5.71,5.06,-11.99,1.37),(high,4.32,1.19,-12.68,4.505)):
+        box("wood",(c,b,z-.134),(w,d,.264))
+        box("plank",(c,b,z-.021),(w+.015,d+.015,.042))
+        box("brass",(c,b,z-.173),(w+.029,d+.029,.034))
+    for dx in (-1.788,1.788):
+        for dy in (-1.49,1.49):
+            column((x+dx,y+dy,GARDEN),4.40,.141)
+            rod("wood",(x+dx,y+dy,13.25),(x+dx*.681,y+dy,14.21),.106)
+            rod("wine",(x+dx,y+dy,15.94),(x+dx*.672,y+dy,16.67),.098)
+    for j in (-14.61,-13,-10.81):
+        column((j,4.46,GARDEN),4.49,.112)
+    for j in (-14.63,-9.38):
+        column((j,-.96,GARDEN),1.93,.114)
+    box("wine",(x,y,16.678),(4.32,3.71,.206))
+    box("brass",(x,y,16.731),(4.37,3.74,.044))
+    climb((x,-4.62,GARDEN),(x,-1.16,low),12,1.88)
+    climb((-14.13,0,low),(-14.13,3.91,high),14,1.32)
+    for u,v in ((-14.82,-12.18),(-10.29,-9.2)):
+        rail((u,-1.092,low),(v,-1.092,low),2,.942)
+    rail((-14.786,-1.13,low),(-14.786,0,low),1)
+    rail((-9.213,-1.13,low),(-9.213,3.81,low),4)
+    rail((-9.213,3.81,low),(-13.41,3.81,low),4)
+    rail((-14.78,5.02,high),(-10.61,5.02,high),4)
+    rail((-14.78,3.91,high),(-14.78,5.02,high),1)
+    rail((-10.61,3.91,high),(-10.61,5.02,high),1)
+    for dx in (-2.041,2.041):
+        for a,b in ((.311,3.88),) if dx<0 else ((.311,1.395),(2.785,3.88)):
+            rail((x+dx,a,high),(x+dx,b,high),round(b-a),.87)
+    rail((x-2.041,.32,high),(x+2.041,.32,high),4,.87)
+    rail((-10.61,3.865,high),(-9.21,3.865,high),2,.87)
+    # Open fretwork partition between the stair and the shady lower loggia.
+    for j in range(17):
+        rod("walnut",(-13.28,.69+j*.173,low),(-13.28,.69+j*.173,16.595),.031,8)
+    for k in range(3):
+        lantern(x+.87*k,3.045,16.559,.56)
+    group("枕云桥 · 过屋面入摘星台")
+    climb((-8.46,y,high),(-5.17,y,18.20),7,1.37)
+    for a,b,z in ((-9.065,-8.46,high),(-5.17,-4.13,18.20)):
+        box("plank",((a+b)*.5,y,z-.093),(b-a,1.42,.186))
+        for side in (-1,1):
+            rail((a,y+.644*side,z),(b,y+.644*side,z),1,.963)
+    for side in (-1,1):
+        dy = y+side*.598
+        rod("wood",(-9.213,dy,15.496),(-6.61,dy,17.38),.107,9)
+        rod("jade",(-9.216,dy,16.692),(-5.09,dy,18.02),.131,8)
+        rod("brass",(-9.216,dy,16.584),(-5.09,dy,17.91),.035)
+        for j in range(8):
+            f = j/8
+            u = -9.18+2.35*f
+            rod("red",(u,dy,15.559+1.694*f),(u,dy,16.723+.75*f),.048,8)
+        lantern(-7.28,dy,17.311,.713)
+
+
+def wind_scroll():
+    """A continuous landscape woven into a billowing fan. The ink and the silk
+    meet edge to edge. No picture plane or image file is used on either side."""
+    section("10  云岫 · 千山帆")
+    group("风帆 · 曲骨与螺钿")
+    foot = Vector((-16.053,.786,13.64))
+    lathe("jade",foot,[(.84,-1.34),(.84,-1.15),(.64,-1.06),(.44,-.38),(.47,0),(.36,.19),(0,.24)],24)
+    for h,r in ((-1.16,.85),(-1.01,.64),(-.42,.46)):
+        torus("brass",foot+Vector((0,0,h)),(0,0,1),r,.053)
+    def fabric(u,v):
+        angle = .05+1.346*u
+        radius = 1.70+(10.59-3.11*u+.67*sin(pi*u)-.18*sin(10*pi*u)**2)*v
+        drift = sin(pi*u)*sin(v*2.46)
+        fold = sin(10*pi*u)**2
+        return foot+Vector((-radius*sin(angle), .148*radius*sin(angle)-1.77*drift-
+                            (.076+.218*v)*fold+.094*sin(pi*v), radius*cos(angle)))
+    for j in range(11):
+        u = j/10
+        r = .098 if j in (0,10) else .042
+        start,end = fabric(u,0),fabric(u,1)
+        rod("wood",foot,start,.077,10,r)
+        tube("plank",[fabric(u,k/32) for k in range(33)],r,9)
+        ray = (end-fabric(u,.95)).normalized()
+        rod("brass",end-ray*.33,end+.34*ray,r*1.37,10,r*.65)
+        ball("gold",end+ray*.35,r*1.18)
+        for v in (.014,.923,.956):
+            rod("gold",fabric(u,v-.006),fabric(u,v+.006),r*1.26,9)
+    for j,side in enumerate((-1,1)):
+        axis = Vector((0,side,0))
+        pos = foot+axis*.239
+        rod("bronze",foot,pos,.68,36)
+        torus("gold",pos,axis,.6,.041,42,7)
+        ball("gem",pos,(.36,.24,.36),24,13)
+        for k in range(12):
+            a = tau*k/12
+            ball("pearl",pos+Vector((.471*sin(a),0,.471*cos(a))),.051,9,5)
+    group("风帆 · 金乌与青绿群山")
+    # The silk selvage, the contour of each mountain and the sun share each
+    # warp line. Where the disk ends, the two sides collapse into one point.
+    def bands(u):
+        ridge = .034*sin(u*42)+.012*sin(u*166+.3)+.018*cos(u*85)
+        lo = .144+.043*sin(11*u)+ridge*.31
+        mid = .283+.067*sin(14*u+.43)+ridge*.51
+        far = .473+.074*sin(17*u)+.053*cos(23*u+.24)+ridge
+        peak = max(far+.012,.544+.097*sin(17*u+.79)+ridge*.77)
+        h = .097*sqrt(max(0,1-((u-.329)/.091)**2))
+        return [0,.045,.058,lo,mid,far,peak,.777-h,.777+h,.954,.968,1]
+    paint = ("cinnabar","gold","deep","jade","aqua","reed","sail","sunset","sail","gold","cinnabar")
+    warp = sorted(set([k/240 for k in range(241)]+[.238,.42]))
+    for i,m in enumerate(paint):
+        base = [(u,*bands(u)[i:i+2]) for u in warp]
+        if m=="sunset":
+            base = [b for b in base if .238<=b[0]<=.42]
+        steps = 5 if i in (3,4,5,6,7,8) else 1
+        rows = [[fabric(u,a+(b-a)*j/steps) for u,a,b in base] for j in range(steps+1)]
+        if m=="sunset":
+            for r in rows:
+                r.pop()
+                r.pop(0)
+            for x,t in ((0,.238),(-1,.42)):
+                edge = [fabric(t,.777)]+[r[x] for r in rows]
+                mesh(m,edge,[(0,k,k+1) if x==0 else (0,k+1,k) for k in range(1,steps+1)],True)
+        grid(m,rows)
+    for v in (.0,.999):
+        tube("gold",[fabric(j/180,v) for j in range(181)],.038,7)
+    # Two trailing swallow-tails carry the red of the bell tower to the stern.
+    for j in range(2):
+        p = fabric(.0 if not j else .9,1)
+        def tip(t,h):
+            s = t-.11*t**3*(1-abs(h))
+            return p+Vector((-3.72*s,.49*sin(4.3*t)+1.76*s,
+                             -.94*t+.273*sin(8*t)+.114*h*(1+.46*sin(7*t))))
+        grid("silk",[[tip(t/36,h) for t in range(37)] for h in (-1,0,1)])
+        tube("gold",[tip(k/36,.92) for k in range(37)],.012,5)
+
+    # Two sagging stays pick up the curve of the prow, with small pendant chimes.
+    group("风帆 · 流苏与听风铃")
+    for sign in (-1,1):
+        tip = fabric(.04 if sign>0 else .3,.978)
+        heel = shore(pi-sign*.484,GARDEN,.48)
+        column(heel,1.36,.12)
+        anchor = heel+Vector((0,0,1.35))
+        ball("brass",anchor,.145)
+        def stay(t):
+            return anchor.lerp(tip,t)-Vector((0,0,3.71*t*(1-t)))
+        tube("wood",[stay(j/48) for j in range(49)],.031,7)
+        for j in range(5):
+            q = stay(.203+.075*j)
+            rod("gold",q,q-Vector((0,0,.33)),.013,6)
+            lathe("bronze",q,[(.116,-.481),(.093,-.466),(.071,-.361),(.058,-.323),(.008,-.295)],12)
+            ball("brass",q-Vector((0,0,.497)),.029)
+            rod("silk",q-Vector((0,0,.51)),q-Vector((.056,0,.673+.12*sin(j))),.016,6)
+
+
+def prow():
+    """Two sweeping lacquered cheeks curl up to a suspended glass lamp."""
+    group("引灯 · 双曲舷与卷云")
+    for sign in (-1,1):
+        def stem(t,w=0,h=0):
+            x = 13.53+10.07*(1-(1-t)**1.48)
+            y = 6.327*(1-t**1.48)+.239
+            z = 7.811+1.42*t+5.62*t**3
+            # Broad coloured fascia narrows near the tip. All trims follow its sweep.
+            scale = .76+.49*sin(pi*t)-.29*t
+            return Vector((x+scale*(.25*w*t-.46*h*t**3),
+                           sign*(y+scale*(w-.14*h*t)),z+scale*h))
+        profile = [(-.184,-.32),(.118,-.32),(.193,-.248),(.222,.286),
+                   (.131,.382),(-.144,.382),(-.224,.26),(-.224,-.26)]
+        n = 58
+        path = [j/n for j in range(n+1)]
+        faces = [*strips(8,n+1),tuple(reversed(range(8))),tuple(range(n*8,n*8+8))]
+        mesh("jade",[stem(t,w,h) for t in path for w,h in profile],
+             faces if sign>0 else [f[::-1] for f in faces])
+        for w,h,r,m in ((0,.36,.127,"wine"),(.158,.344,.046,"gold"),(.195,-.254,.056,"brass"),
+                        (.236,.214,.02,"gold"),(.227,-.175,.023,"rubbed")):
+            tube(m,[stem(t,w,h) for t in path],r,8)
+        for j in range(28):
+            t = .03+j*.034
+            rod("gold",stem(t,.212,.03),stem(t,.259,.03),.072,10)
+            ball("gem",stem(t,.269,.03),.053,8,6)
+            tube("brass",[stem(t+k*.0039,.238,h) for k,h in ((1,0),(4,.131),(8,0),(4,-.114))],.014,6,True)
+        for lift in (.0,.665):
+            def flourish(t):
+                return stem(.607+.325*t)+Vector((-.29,sign*.17,.932+lift))*sin(pi*t)
+            tube("brass" if lift else "wood",[flourish(t/32) for t in range(33)],.053 if lift else .114)
+            for t in (.22,.44,.66,.88):
+                c = flourish(t)
+                if not lift:
+                    rod("bronze",c,c+Vector((0,0,.665*sin(pi*t))),.045,7)
+        for j in range(3):
+            a = .599+.092*j
+            q = stem(a)
+            # Chased bronze braces under the cheek where it leaves the hull.
+            rod("bronze",shore(sign*(.313-.079*j),8.025),q,.149,10,.072)
+        tube("wood",[stem(.886+.114*t/16) for t in range(17)],.255,10)
+        tube("gold",[stem(.95),Vector((23.57,sign*.18,14.76)),Vector((23.641,0,14.83))],.096)
+    lathe("brass",(23.6,0,14.71),[(.38,0),(.38,.14),(.237,.265),(.167,.51),(.027,.739)],18)
+    ball("pearl",(23.6,0,15.32),.167,16,8)
+    rod("bronze",(23.38,-.962,13.67),(23.38,.962,13.67),.074)
+    for j in range(4):
+        torus("gold",(23.38,0,13.531-.16*j),(1,0,0) if j%2 else (0,1,0),.117,.029,14,6)
+    lathe("wax",(23.38,0,12.41),[(.184,-.42),(.349,-.326),(.409,-.128),(.409,.17),
+          (.324,.315),(.195,.393)],12)
+    for j in range(12):
+        a = tau*j/12
+        tube("brass",[(23.38+r*cos(a),r*sin(a),12.41+h) for h,r in
+                      ((-.46,.215),(-.326,.364),(-.13,.42),(.176,.42),(.324,.344),(.44,.196))],.024,6)
+    for s in (-1,1):
+        lathe("bronze",(23.38,0,12.41),[(r,h*s) for r,h in ((.268,.359),(.337,.449),(.14,.504),(0,.57))],16)
+    for j in range(7):
+        a = tau*j/7
+        tube("cinnabar",[(23.38+r*cos(a)-d,r*sin(a),z) for z,r,d in
+                           ((11.89,.015,0),(11.514,.057,.072),(11.106,.131,.306))],.029,6)
+
+
+def keepsake():
+    """On the upper landing a miniature of the entire house sits inside it."""
+    group("摘星台 · 掌中城")
+    a,b = 1.19,2.09
+    def pos(x,y,z):
+        return Vector((a+y*.039,b-x*.039,18.865+z*.039))
+    box("walnut",(a,b,18.804),(1.35,2.22,.121))
+    box("gold",(a,b,18.772),(1.36,2.23,.014))
+    for side in (-1,1):
+        for j in (-1,1):
+            box("wood",(a+.547*j,b+.981*side,18.477),(.108,.108,.56))
+            box("brass",(a+.547*j,b+.981*side,18.252),(.116,.116,.105))
+        box("wine",(a+.542*side,b,18.48),(.057,1.97,.069))
+    box("indigo",(a,b,18.862),(1.31,2.181,.012))
+    for w,h in ((.635,1.067),(.612,1.042)):
+        for s in (-1,1):
+            box("gold",(a+s*w,b,18.868),(.007,2*h,.004))
+            box("gold",(a,b+s*h,18.868),(2*w-.007,.007,.004))
+    ball("bronze",pos(0,0,6.21),(.391,.55,.132),32,11)
+    for j in range(6):
+        t = j*pi/3+.52
+        tube("gold",[pos(r*cos(t),.86*r*sin(t),h) for r,h in ((11,5.82),(16.8,5),(15.3,.9))],.033,8)
+        ball("jade",pos(15.3*cos(t),13.158*sin(t),.577),(.053,.075,.03),12,6)
+    for z,m in ((8.27,"gold"),(12.1,"plank")):
+        panel(m,[pos(18*cos(t),11*sin(t),z) for t in (j*tau/40 for j in range(40))],.038)
+    for j in range(20):
+        t = tau*j/20
+        rod("gold",pos(16.1*cos(t),10*sin(t),8.2),pos(16.1*cos(t),10*sin(t),11.32),.008,7)
+    for x,z,w,d in ((0,12.1,5.8,4.11),(0,17.07,4.61,3.52),(0,22.04,2.48,2.07),(-11,12.1,2.61,2.18)):
+        eave = z+(7.11 if x else 3.45)
+        box("red",pos(x,1.33,(z+eave)*.5),(d*.057,w*.057,.039*(eave-z)))
+        for side in (-1,1):
+            for j in range(-2,3):
+                box("paper",pos(x+w*j*.24,1.33+side*.746*d,eave-1.56),
+                    (.004,.006*w,.077))
+            for z0 in (eave-.459,eave-2.635):
+                box("gold",pos(x,1.33+side*.742*d,z0),(.007,.058*w,.009))
+        for u in (-.66,.66):
+            for v in (-.66,.66):
+                rod("gold",pos(x+w*u,1.33+d*v,z),pos(x+w*u,1.33+d*v,eave),.008,6)
+        for j in range(4):
+            corners = ((-w,-d),(w,-d),(w,d),(-w,d),(-w,-d))
+            p,q = corners[j:j+2]
+            def tile(t,f):
+                return pos(x+(p[0]*(1-t)+q[0]*t)*(1-.673*f),
+                           1.33+(p[1]*(1-t)+q[1]*t)*(1-.946*f),
+                           eave+1.69*f**1.7+.63*(2*t-1)**4*(1-f))
+            grid("gem",[[tile(i/12,v/4) for i in range(13)] for v in range(5)])
+            tube("gold",[tile(i/12,0) for i in range(13)],.006,6)
+    box("gold",pos(0,1.33,17.19),(.193,.331,.02))
+    box("gold",pos(0,1.33,22.16),(.13,.181,.02))
+    rod("walnut",pos(-11,1,16.79),pos(-4.14,1,18.21),.029,8)
+    for side in (-1,1):
+        tube("gold",[pos(13.3+10.24*(1-(1-t)**1.48),side*6.3*(1-t**1.48),8.38+6.48*t**3)
+                     for t in (j/21 for j in range(22))],.012,7)
+        for j in (-1,1):
+            torus("gold",pos(7*j,11*side,10.31),(1,0,0),.042,.009,16,6)
+    box("gold",pos(0,1.33,27.14),(.02,.128,.022))
+    rod("gold",pos(0,1.33,27.15),pos(0,1.33,29.8),.009,7)
+    ball("wax",pos(0,1.33,29.6),.022)
+    rod("gold",pos(14,0,12.1),pos(14,0,16.7),.018,9)
+    torus("gold",pos(14,0,16.7),(1,0,0),.123,.009,36,6)
+    ball("wax",pos(14,0,16.7),.04)
+    for j in range(9):
+        def fan(u,r):
+            return pos(-15-r*sin(u),0,12.4+r*cos(u))
+        p,q = .045+j*.159,.204+j*.159
+        grid("sail",[[fan(u,r) for u in (p,q)] for r in (1.32,10.4)])
+        rod("brass",fan(p,0),fan(p,10.69),.006,6)
+        rod("cinnabar",fan(p,10.2),fan(q,10.2),.009,6)
+
+    # Circular embroidered sky on the far wall, visible through the door.
+    c = Vector((2.751,b,19.458))
+    rod("indigo",c,c-Vector((.031,0,0)),1.026,72)
+    for r,t in ((1.043,.036),(.976,.014),(.855,.003),(.587,.002)):
+        torus("gold",c-Vector((.032,0,0)),(1,0,0),r,t,88,6)
+    for j in range(84):
+        t = j*2.399
+        r = sqrt((j+1)/84)*.92
+        ball("pearl",c+Vector((-.034,r*cos(t),r*sin(t))),.008+.012*(j%6==0),7,4)
+    for side in (-1,1):
+        for j in range(8):
+            box("walnut",(2.69,b+side*(1.04+.059*j),19.43),(.088,.031,2.46))
+        for j in range(10):
+            box("red",(-2.574+.577*j,b+side*1.348,19.434),(.068,.071,2.468))
+        for z in (18.42,18.916,20.41):
+            box("wine",(0,b+side*1.305,z),(5.52,.089,.074))
+    group("栖云楼 · 迎客小景")
+    for s in (-1,1):
+        x = 2.784*s
+        box("wood",(x,b,13.701),(1.31,2.41,.098))
+        box("brass",(x,b,13.691),(1.322,2.424,.011))
+        for j in (-1,1):
+            for k in (-1,1):
+                box("walnut",(x+.492*j,b+k,13.264),(.109,.112,.811))
+            box("wood",(x+.492*j,b,13.18),(.062,2.01,.067))
+        lathe("porcelain",(x,b,13.75),[(.29,0),(.31,.06),(.39,.27),(.396,.382),
+                                      (.34,.382),(.325,.29),(0,.282)])
+        torus("indigo",(x,b,14.093),(0,0,1),.4,.017)
+        for j in range(15):
+            t = 2.4*j
+            height = .85+.39*sin(2.06*j)
+            grid("leaf" if j%3 else "pine",
+                 [[(x+r*cos(t)+w*sin(t),b+r*sin(t)-w*cos(t),14.054+height*h+abs(w)*.2)
+                   for w in (-width,0,width)]
+                  for r,h,width in ((.126,0,.031),(.202,.56,.072),(.39,.89,.103),(.591,.99,.056),(.641,.879,.005))])
+        for j in (-1,1):
+            lantern(x,b+1.28*j,15.79,.69)
+    box("indigo",(0,b,12.869),(1.44,4.03,.022))
+    for s in (-1,1):
+        for dx in (.606,.637):
+            box("scroll",(s*dx,b,12.881),(.012,3.94,.004))
+
+
 def photography():
-    section("10  晨光 · 镜头与摄影地坪")
+    section("11  晨光 · 镜头与摄影地坪")
     group("摄影地坪")
-    box("mist", (0,0,-.14), (2200,2200,.265))
+    # Continuous cove so a low interior camera sees sky instead of the edge of a rectangle.
+    ring = [(r,-.0075) for r in (.4,48,90)]
+    ring.extend((90+38*sin(t),-.0075+38*(1-cos(t))) for t in (pi*j/48 for j in range(1,25)))
+    ring.append((128,55))
+    grid("mist", [[(r*cos(t),r*sin(t),z) for t in (tau*j/128 for j in range(129))]
+                  for r,z in ring],True,True)
+    box("mist",(0,0,-.023),(.84,.84,.027))
     flush()
+    room.objects['摄影地坪'].visible_shadow = False
     world = scene.world = bpy.data.worlds.new("薄云天光")
     if bpy.app.version < (5, 0, 0) or world.node_tree is None:
         world.use_nodes = True
@@ -1560,6 +2655,18 @@ def photography():
     light("金边", (8,24,38), (1,.88,.66), 18300, 16)
     light("水面反照", (-5,-19,7), (1,.83,.64), 960, 12)
 
+    for j,(x,y,z,power) in enumerate(((-2.63,-4.37,11.48,254),(2.8,-4.2,11.49,218),
+                                        (2.17,4.48,11.48,254),(-2.64,4.2,11.48,218),
+                                        (10.32,-.43,11.46,313),(-10.2,0,11.46,235),
+                                        (7.76,-6.74,11.486,170),(-7.76,-6.74,11.486,170),
+                                        (0,0,11.41,114),(0,2.09,15.39,200),(-.27,2.09,20.39,85))):
+        data = bpy.data.lights.new("舱灯", "AREA")
+        data.energy, data.color = power,(1,.705,.456)
+        data.shape, data.size = "DISK",1.68
+        ob = bpy.data.objects.new("舱灯 %02d" % (j+1),data)
+        room.objects.link(ob)
+        ob.location = (x,y,z)
+
     def camera(name, p, focus, lens):
         data = bpy.data.cameras.new(name)
         data.lens, data.sensor_fit, data.clip_end = lens, "HORIZONTAL", 3000
@@ -1569,16 +2676,27 @@ def photography():
         ob.rotation_euler = (Vector(focus)-Vector(p)).to_track_quat("-Z","Y").to_euler()
         return ob
 
-    main = camera("携春远行", (31,-69,32.5), (0,0,11.55), 61.5)
-    camera("北面 · 回望", (-42,61,32), (0,0,11.55), 60)
-    camera("飞鸟 · 满庭春", (14,-29,57), (0,0,9.12), 45)
-    camera("南池 · 花桥", (6,-20.5,17), (0,-5.8,9.23), 41)
-    camera("东台 · 天仪", (19,-11,16), (9.49,1.78,12.3), 55)
-    camera("北园 · 待月", (3.8,21,12), (0,8.3,10.36), 40)
+    main = camera("携春远行", (32,-81,34), (1.32,0,13.67), 59)
+    camera("北面 · 回望", (-44,73,35), (-3.1,0,13.42), 53)
+    camera("飞鸟 · 满庭春", (11,-28,65), (.23,0,12.99), 37.7)
+    camera("南池 · 花桥", (6,-20.5,20.9), (0,-5.8,13.13), 41)
+    camera("东台 · 天仪", (24,-12,20), (15.42,0,17.74), 49)
+    camera("北园 · 待月", (3.8,21,15.9), (0,8.3,14.26), 40)
     camera("步足 · 莲萼", (13,-24,6), (4,-10,5), 47)
-    camera("重楼 · 飞檐", (-15,-23,21), (0,2,17), 51)
+    camera("重楼 · 飞檐", (-15,-23,24.9), (0,2,20.9), 51)
+    camera("船廊 · 雁翅窗", (1.51,-20.91,10.38), (-.41,-6.7,10.01), 26)
+    camera("南舱 · 过堂风", (-.16,-10.27,9.91), (0,-3.67,9.83), 18.35)
+    camera("茶席 · 辛夷开", (-1.08,-6.66,9.99), (-2.79,-4.43,9.37), 24)
+    camera("北舱 · 琴与榻", (.18,10.28,10.01), (0,4,9.89), 17.7)
+    camera("东舱 · 星图", (14.63,.28,10.37), (9.69,0,9.74), 20.9)
+    camera("阶梯 · 借景", (6.28,-6.20,9.91), (6.36,.69,11.58), 22)
+    camera("千山 · 帆影", (-27,-19,20), (-12.37,1,18.75), 39)
+    camera("揽月 · 美人靠", (-9,-22,10.43), (-5.99,-11.72,9.87), 45)
+    camera("枕云桥 · 上楼", (-10.34,2.127,18.61), (-3.66,2.09,19.19), 26)
+    camera("掌中城 · 城中有城", (-1.64,1.39,19.84), (1.19,2.09,19.423), 31)
+    camera("舱图 · 江河入卷", (12.1,-1.47,10.467), (10.17,-2.21,9.41), 34)
     scene.camera = main
-    configure_preview(scene, main, (0,0,12), distance=46, strength=1.16, rotation=.45)
+    configure_preview(scene, main, (0,0,13), distance=51, strength=1.16, rotation=.45)
     scene.render.engine = "CYCLES"
     scene.cycles.max_bounces = 3
     scene.cycles.diffuse_bounces = 1
@@ -1598,15 +2716,30 @@ def build():
     hull()
     section("02  行云 · 步足与铜枢")
     legs()
-    section("03  东台 · 候日")
-    orrery()
-    section("04  南苑 · 花桥春水")
-    garden()
-    orchard()
-    terrace()
-    palace()
-    moon_court()
-    cloud_silk()
+    section("03  楼船 · 重舷与双梯")
+    deck(CABIN)
+    deck(GARDEN,True)
+    stairs()
+    arcade()
+    moon_seats()
+    prow()
+    terraces()
+    section("04  舱居 · 茶琴图酒")
+    salons()
+    salon()
+    cabin()
+    chart()
+    vintages()
+    section("05  南苑 · 花桥与东台")
+    upper(orrery,1.44)
+    upper(garden)
+    upper(orchard)
+    upper(palace)
+    keepsake()
+    upper(west_house,4.48)
+    upper(moon_court)
+    upper(cloud_silk)
+    wind_scroll()
     photography()
 
 
