@@ -29,73 +29,100 @@ scene["方位"] = "南向 −Y，园坪 8.40 m"
 
 # Display sRGB swatches. All shaders use the same metre scale, including linked details.
 COLORS = dict(
-    ink="192f43", blue="204c61", tile="266b79", jade="116160", aqua="4a9995",
-    gold="f7bc5d", bronze="ae5d37", brass="ce8c45", gem="47d9cb", pearl="ffe1a0",
-    red="b63425", wine="6c241e", wood="a4522d", ivory="ffebcd", paper="ffce87",
-    stone="e5d7bc", rock="778a88", sand="d4b991", paving="958d7e", path="c6beab", path2="b7b09e", slate="536672",
-    bark="603425", pine="176251", leaf="529345", lime="9ac857", pink="fd94a3",
-    blush="ffd1cc", rose="d74d62", water="50bdb1", silk="e54c31", mist="b4d5dc")
+    ink="242729", blue="3e484a", tile="525c5e", roll="646c6b", jade="3a524b", aqua="5c7166",
+    gold="bc9255", bronze="81553a", brass="996c40", iron="393b39", rubbed="91745b",
+    gem="57766d", pearl="e3bc82", red="82392b", wine="44251c", wood="704330",
+    ivory="d6cbb7", paper="e7bb81", stone="b6ad9a", rock="68675e", sand="a59583",
+    paving="675d51", path="9e978a", path2="938e84", slate="555857", bark="48382f",
+    pine="2d4231", leaf="526738", lime="849051", pink="ca9590", blush="e5c1b0",
+    rose="964648", water="345a55", silk="9f3721", mist="b4c4cd")
 materials = {}
 
 
 def material(key):
+    """Layer mineral staining, directional grain and fine tooth in world metres."""
     if key in materials:
         return materials[key]
-    rgb = tuple((int(COLORS[key][i:i+2], 16) / 255)**2.2 for i in (0, 2, 4))
+
+    def linear(h):
+        return tuple((int(h[i:i+2],16)/255)**2.2 for i in (0,2,4))
+
+    rgb = linear(COLORS[key])
     m = bpy.data.materials.new("云行 · " + key)
     materials[key] = m
-    m.diffuse_color = (*rgb, 1)
-    if bpy.app.version < (5, 0, 0) or m.node_tree is None:
+    m.diffuse_color = (*rgb,1)
+    if bpy.app.version < (5,0,0) or m.node_tree is None:
         m.use_nodes = True
     nodes, link = m.node_tree.nodes, m.node_tree.links.new
     bs = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
-    metal = dict(gold=.82, bronze=.73, brass=.68).get(key, 0)
-    glazed = key in ("jade", "aqua", "blue", "tile", "red", "wine", "gem")
-    timber = key in ("wood", "wine", "bark", "red")
-    foliage = key in ("pine", "leaf", "lime", "rose", "blush", "pink")
+    metal = dict(gold=.84, bronze=.76, brass=.78, iron=.68, rubbed=.81).get(key, 0)
+    tile = key in ("tile","roll","blue")
+    timber = key in ("red","wine","wood","bark")
+    organic = key in ("leaf","pine","lime","pink","rose","blush")
+    water = key == "water"
+    rough = (.16 if water else .32 if key in ("gold","rubbed") else .46 if metal else
+             .54 if tile or timber else .76)
     bs.inputs["Metallic"].default_value = metal
-    bs.inputs["Roughness"].default_value = (
-        .18 if key in ("water", "gem") else .31 if metal else .39 if glazed else .66)
-    if glazed or metal:
-        bs.inputs["Coat Weight"].default_value = .18 if glazed else .09
-        bs.inputs["Coat Roughness"].default_value = .24
-    if key in ("paper", "pearl", "gem", "silk"):
-        bs.inputs["Emission Color"].default_value = (*rgb, 1)
-        bs.inputs["Emission Strength"].default_value = dict(paper=.65, pearl=1.15, gem=.32, silk=.20)[key]
-    bs.inputs["Base Color"].default_value = (*rgb, 1)
-    if key != "mist":
-        coord = nodes.new("ShaderNodeTexCoord")
-        coord.location = (-1040, 120)
-        source = coord.outputs["Object"]
-        if timber:
-            scale = nodes.new("ShaderNodeVectorMath")
-            scale.operation = "MULTIPLY"
-            scale.inputs[1].default_value = (3.4, 3.4, .44)
-            scale.location = (-840, 120)
-            link(source, scale.inputs[0])
-            source = scale.outputs[0]
-        noise = nodes.new("ShaderNodeTexNoise")
-        noise.location = (-615, 185)
-        noise.inputs["Scale"].default_value = (
-            2.9 if timber or foliage else 1.7 if key == "water" else 11 if metal else 5)
-        noise.inputs["Detail"].default_value = 3.
-        noise.inputs["Roughness"].default_value = .61
-        link(source, noise.inputs["Vector"])
-        tint = nodes.new("ShaderNodeValToRGB")
-        tint.location = (-355, 240)
-        spread = .34 if foliage or timber or key in ("water", "rock") else .16 if metal else .21
-        for stop, t in zip(tint.color_ramp.elements, (-1, 1)):
-            stop.position = .5 + t*.28
-            stop.color = (*(c*(1+t*spread) for c in rgb), 1)
-        link(noise.outputs[0], tint.inputs[0])
-        link(tint.outputs[0], bs.inputs["Base Color"])
-        if not foliage:
-            bump = nodes.new("ShaderNodeBump")
-            bump.location = (-280, -95)
-            bump.inputs["Strength"].default_value = .15
-            bump.inputs["Distance"].default_value = .008 if glazed or metal else .027
-            link(noise.outputs[0], bump.inputs["Height"])
-            link(bump.outputs[0], bs.inputs["Normal"])
+    bs.inputs["Roughness"].default_value = rough
+    bs.inputs["Base Color"].default_value = (*rgb,1)
+    if key in ("paper","pearl"):
+        bs.inputs["Emission Color"].default_value = (*rgb,1)
+        bs.inputs["Emission Strength"].default_value = .23 if key=="paper" else .4
+    if key == "mist":
+        return m
+
+    def node(kind,x,y):
+        n = nodes.new("ShaderNode"+kind)
+        n.location = (x,y)
+        return n
+
+    coord = node("TexCoord",-1250,100).outputs["Object"]
+    stretch = node("VectorMath",-1000,-120)
+    stretch.operation = "MULTIPLY"
+    stretch.inputs[1].default_value = ((5.6,4.4,.46) if timber else
+                                       (1.3,4.2,1) if water else (1,1,1))
+    link(coord, stretch.inputs[0])
+
+    def grain(vec,freq,y):
+        n = node("TexNoise",-780,y)
+        n.inputs["Scale"].default_value = freq
+        n.inputs["Detail"].default_value = 4.
+        n.inputs["Roughness"].default_value = .65
+        link(vec,n.inputs["Vector"])
+        return n.outputs["Fac"]
+
+    stain = grain(coord, 2.65 if metal else .92 if tile else 1.74,330)
+    fine = grain(stretch.outputs[0], 5.5 if timber or water else 42 if metal else 26,-40)
+    layers = node("MixRGB",-540,280)
+    layers.inputs[0].default_value = .62 if timber else .35
+    link(stain,layers.inputs[1])
+    link(fine,layers.inputs[2])
+    pigment = node("ValToRGB",-307,245)
+    stops = pigment.color_ramp.elements
+    for stop, pos, f in zip(stops,(.32,.676),(.43,1.49)):
+        stop.position = pos
+        stop.color = (*(v*f for v in rgb),1)
+    if metal and key not in ("gold","rubbed"):
+        stops.new(.389).color = (*linear("405049" if key != "iron" else "34322d"),1)
+        stops.new(.471).color = (*(c*.77 for c in rgb),1)
+    link(layers.outputs[0],pigment.inputs[0])
+    link(pigment.outputs["Color"],bs.inputs["Base Color"])
+    if not organic:
+        finish = node("MapRange",-275,-78)
+        finish.inputs[1].default_value,finish.inputs[2].default_value = .34,.67
+        spread = .062 if water else .13
+        finish.inputs[3].default_value,finish.inputs[4].default_value = rough+spread,rough-spread
+        link(layers.outputs[0],finish.inputs[0])
+        link(finish.outputs[0],bs.inputs["Roughness"])
+        bump = node("Bump",-218,-349)
+        bump.inputs["Strength"].default_value = .29 if not water else .185
+        bump.inputs["Distance"].default_value = .006 if metal or timber else .021 if water else .014
+        link(fine,bump.inputs["Height"])
+        link(bump.outputs[0],bs.inputs["Normal"])
+    if water:
+        bs.inputs["IOR"].default_value = 1.333
+        bs.inputs["Coat Weight"].default_value = .45
+        bs.inputs["Coat Roughness"].default_value = .12
     return m
 
 
@@ -275,7 +302,7 @@ def rim(mat, a, b, z, r, n=144):
 
 
 def hull():
-    section("01  承露盘 · 铜胎与莲萼")
+    section("01  承露盘 · 舱板与斜撑")
     group("旋盘 · 累丝腰线")
     belt("ink", [(1.0, .8, 2.43), (4.7,3.2,2.67), (6.6,4,3), (10.7,8,4.6),
                  (12.4,9.7,5.55), (13.15,10.24,6.62), (14.58,11.58,7.82)])
@@ -288,35 +315,34 @@ def hull():
         t = tau*i/36
         tube("brass", [oval(a,b,z,t+.26*(1-j/4)) for j,(a,b,z) in enumerate(
             ((1.3,1.1,2.37),(4.7,3.25,2.59),(6.6,4,2.93),(8.6,6.05,3.70),(10.7,8,4.59)))], .073)
-    # Two alternating courses of cantilevered petals. Raised midrib and rolled hem.
-    for tier in range(2):
-        group(("垂莲 · 内层铜叶", "垂莲 · 外层翡翠釉")[tier])
-        count = 30 if tier else 24
-        for j in range(count):
-            a = tau*(j+.5*tier)/count
-            def leaf(u, v):
-                w = (.05+.97*sin(v*pi*.665)**.68)*pi/count
-                z = (4.21 if tier else 3.12)+v*(2.47 if tier else 2.46)
-                radius = (10.06+v*3.12 if tier else 6.95+v*5.49)
-                bulge = (.26+.65*sin(v*pi))*(1-u*u)*(.12+.88*sqrt(v))
-                return oval(radius+bulge, radius-2.74+bulge, z+.14*u*u*sin(v*pi), a+w*u)
-            rows = [[leaf(i/4,k/9) for i in range(-4,5)] for k in range(10)]
-            grid(("jade" if j%3 else "blue") if tier else "bronze", rows)
-            for i in (0,4,8):
-                tube("gold" if i == 4 else "brass", [r[i] for r in rows], .038 if i==4 else .055, 6)
-            ball("gem" if not tier else "gold", leaf(0,.31), (.10,.11,.16), 8,5,a)
-    group("回纹腰鼓 · 铆钉与悬鱼")
-    belt("red", [(13,10.1,6.54),(13.49,10.63,6.78),(14.1,11.13,7.6),(14.52,11.56,7.79)])
-    for a,b,z in ((13.5,10.64,6.79),(14.1,11.14,7.61)):
-        rim("gold",a,b,z,.06)
-    for j in range(60):
-        t = j*tau/60
-        def at(u, v):
-            return oval(13.56+.59*v,10.70+.50*v,6.79+v*.82,t+u*tau/60)
-        tube("brass", [at(-.5,0),at(-.5,1)], .065)
-        tube("gold",[at(u,v) for u,v in ((-.42,.18),(.37,.18),(.37,.82),(-.37,.82),
-                                        (-.37,.47),(.12,.47))],.036,6)
-        ball("gold",at(-.5,.5),.095,8,5)
+    # Lapped strakes and exposed seams give the underside depth without a gilded skirt.
+    for k,(lo,hi) in enumerate(zip(((6.72,4.16,3),(10.8,8.12,4.61),(12.5,9.82,5.56)),
+                                   ((10.87,8.17,4.59),(12.53,9.87,5.53),(13.31,10.43,6.61)))):
+        group("分舱铜板 · "+str(k+1))
+        for i in range(32):
+            def skin(u,t,proud=0):
+                a,b,h = (x+(y-x)*t for x,y in zip(lo,hi))
+                relief = .18*sin(pi*t)+proud
+                return oval(a+relief,b+relief,h,tau*(i+.5*k+u)/32)
+            grid(("bronze","iron","jade","bronze")[(i+k)%4],
+                 [[skin(u,t) for u in (.006,.25,.5,.75,.994)] for t in (0,.21,.47,.73,1)])
+            beam_path = [skin(0,t) for t in (0,.21,.47,.73,1)]
+            tube("iron",beam_path,.078,7)
+            for t in (.115,.50,.885):
+                ball("rubbed",skin(0,t,.065),.05,7,4)
+    group("檐下 · 横枋与斜撑")
+    belt("wine",[(13,10.1,6.54),(13.3,10.39,6.81),(13.49,10.58,7.73),(14.5,11.54,7.85)])
+    for i in range(64):
+        t = tau*i/64
+        def at(u,h,r=0):
+            return oval(13.53+r,10.66+r,h,t+u*tau/64)
+        for k in range(4):
+            beam("wood" if (i+k)%4 else "wine",at(.006,6.91+k*.247),at(.994,6.91+k*.247),.18,.218)
+        for side in (-1,1):
+            rod("bronze",at(0,6.72,.025),at(side*.37,7.82,.86),.097,6,.137)
+        rod("iron",at(0,6.65,.087),at(0,7.94,.37),.146,8)
+        beam("wine",at(0,7.79,.12),at(0,7.79,1.23),.326,.268)
+        ball("rubbed",at(0,7.8,1.256),.094,8,4)
     group("须弥边枋与庭坪")
     belt("jade",[(14.38,11.39,7.72),(14.79,11.79,7.96),(14.78,11.78,8.18),
                  (14.6,11.6,8.31)])
@@ -394,7 +420,7 @@ def terrace():
         t = tau*i/64
         p, q = [oval(14.31,11.31,8.411,a) for a in (t,t+tau/64)]
         rail(p,q,1,.97)
-        if i % 4 == 2:
+        if i % 8 == 2:
             rod("brass",p,p+Vector((0,0,1.23)),.094,10)
             lathe("jade",p,[(.16,1.09),(.20,1.18),(.16,1.22)],12)
             lathe("paper",p,[(.13,1.22),(.165,1.29),(.165,1.54),(.12,1.60)],8)
@@ -533,7 +559,7 @@ def roof(name, x, y, outer, inner, eave, rise, lift, s=1, chimes=True):
         a, b = inner[side%2], inner[1-side%2]
 
         def pt(u, t, offset=0):
-            h = eave + rise*(1-t)**1.63 + lift*u**4*t**2.43
+            h = eave + rise*(1-t)**1.37 + .62*lift*u**4*t**2.32
             return at(u*(a+(w-a)*t), b+(d-b)*t, h+offset*s)
 
         def sheet(mat, h, flip):
@@ -541,13 +567,13 @@ def roof(name, x, y, outer, inner, eave, rise, lift, s=1, chimes=True):
 
         sheet("blue",0,True)
         sheet("wine",-.207,False)
-        for m, h, radius in (("red",-.235,.085),("jade",-.115,.128),("gold",-.025,.031)):
+        for m, h, radius in (("wine",-.224,.078),("wood",-.118,.105),("tile",-.026,.048)):
             tube(m,[pt(j/28,1,h) for j in range(-28,29)],radius*s,8)
         # Horizontal tile overlaps. Overlapping rolls terminate in capped bosses.
         n = max(4,round((d-b)/(.285*s)))
         for k in range(1,n):
             t = 1-(k/n)**1.32
-            tube("tile",[pt(j/22,t,.012) for j in range(-22,23)],.021*s,5)
+            tube("blue",[pt(j/22,t,.013) for j in range(-22,23)],.018*s,5)
         count = round(2*w/(.231*s))
         for j in range(count):
             u = ((j+.5)/count*2-1)
@@ -558,16 +584,25 @@ def roof(name, x, y, outer, inner, eave, rise, lift, s=1, chimes=True):
             for k in range(steps+1):
                 t = t0+(1-t0)*k/steps
                 path.append(pt(u*w/(a+(w-a)*t),t,.026))
-            tube("tile" if j%4 else "aqua",path,.066*s,8)
+            # Low, lapped barrel tiles; joints stagger from one run to the next.
+            shade = ("tile","tile","roll","blue","tile")[(j*13+side*7)%5]
+            tube(shade,path,.056*s,8)
+            for k in range(1,n):
+                t = 1-((k+.15*(j%2))/n)**1.32
+                if t <= t0+.02:
+                    continue
+                joint = pt(w*u/(a+(w-a)*t),t,.028)
+                end = pt(w*u/(a+(w-a)*(t+.014)),t+.014,.028)
+                rod(shade,joint,end,.057*s,8,.069*s)
             v = Vector((sin(side*pi/2),-cos(side*pi/2),0))
             c = path[-1]
             rod("blue", c-v*.031*s,c+v*.115*s,.077*s,10)
-            rod("brass", c+v*.114*s,c+v*.135*s,.052*s,8)
+            rod("tile", c+v*.114*s,c+v*.135*s,.058*s,8)
             if j % 2 == 0:
                 rod("wood",pt(u,.59,-.26),pt(u,1,-.26),.053*s,8)
-                ball("pearl",pt(u,1,-.26),.048*s,7,4)
+                rod("stone",pt(u,1,-.26),pt(u,1,-.26)+v*.026*s,.043*s,8)
         # All four corners carry a sweeping rib; only one side makes the shared hip.
-        for m, h, r in (("wine",-.12,.183),("jade",.076,.164),("gold",.218,.049)):
+        for m, h, r in (("wine",-.12,.156),("blue",.076,.148),("tile",.205,.041)):
             # Sink the start of each hip under the next balcony instead of through it.
             path = [pt(1,k/22,h-(.215*max(0,1-k/3)**2 if b>.1 else 0)) for k in range(23)]
             tube(m,path,s*r,9)
@@ -575,16 +610,16 @@ def roof(name, x, y, outer, inner, eave, rise, lift, s=1, chimes=True):
         diag.rotate(Matrix.Rotation(side*pi/2,3,'Z'))
         end = pt(1,1)
         up = Vector((0,0,1))
-        tip = [end+s*(diag*v+up*h) for v,h in ((-.23,-.078),(0,.081),(.26,.31),
-                                                (.45,.66),(.55,.98),(.59,1.10))]
-        tube("gold",tip,[s*i for i in (.112,.139,.131,.093,.047,.013)],10)
-        for j in range(3):
-            origin = tip[1]+s*(diag*(-.122*j)+up*(.036*j))
-            path = [origin + s*(diag*(t*.22-.24*j*t) + up*t*(.39+.09*j))
-                    for t in (0,.26,.55,.78,1)]
-            tube("brass",path,[s*r for r in (.022,.075,.077,.05,.007)],7)
+        tip = [end+s*(diag*v+up*h) for v,h in
+               ((-.26,.07),(0,.09),(.176,.137),(.303,.28),(.32,.433))]
+        tube("blue",tip,[s*i for i in (.145,.152,.13,.087,.026)],9)
+        tube("rubbed",[p+up*r*s for p,r in zip(tip,(.14,.15,.13,.09,.02))],.022*s,6)
         if chimes:
-            lantern(*pt(1,1,-.17),.92*s)
+            anchor = pt(.978,.982,-.21)
+            rod("iron",anchor,anchor-up*.33*s,.018*s,6)
+            lathe("brass",anchor,[(.127*s,-.49*s),(.086*s,-.44*s),
+                                  (.073*s,-.32*s),(.016*s,-.29*s)],12)
+            rod("bronze",anchor-up*.454*s,anchor-up*.667*s,.016*s,6)
     if inner[1] <= .10:
         group(name+" · 吻脊与卷云")
         for z,r,m in ((.06,.166,"jade"),(.21,.069,"brass")):
@@ -633,7 +668,7 @@ def gallery(name, x, y, z, w, d, nx, ny, h, s=1, open_sides=False):
             bracket(at,a,u,v,z+h-.094*s,s)
             bracket(at,a,u+.5*gap,v,z+h-.094*s,.91*s)
             if j in (0,count-1) and count >= 3:
-                lantern(*at(u+.5*gap,v+.31*s,z+h-.243*s),.99*s)
+                lantern(*at(u+.5*gap,v+.31*s,z+h-.243*s),.765*s)
         for m,r,l,t in (("red",-.30,.19,.18),("jade",-.19,.22,.168),("gold",-.108,.245,.038),
                         ("wood",.06,.23,.10),("wine",.36,.266,.11)):
             box(m,at(0,v+(.38*s if r>.3 else 0),z+h+r*s),(2*b+.26*s,l*s,t*s),a)
@@ -669,8 +704,8 @@ def spire(x,y,z,s):
         tube("brass",[(x+s*r*cos(a),y+s*r*sin(a),z+s*h) for r,h in
                       ((.21,.36),(.41,.48),(.51,.65),(.55,.88))],
              [s*r for r in (.06,.125,.108,.013)],8)
-    ball("gem",(x,y,z+1.055*s),.39*s,24,14)
-    torus("gold",(x,y,z+s*1.05),(0,0,1),.39*s,.028*s)
+    ball("gem",(x,y,z+1.055*s),.234*s,24,14)
+    torus("gold",(x,y,z+s*1.05),(0,0,1),.24*s,.019*s)
     ball("pearl",(x,y,z+1.974*s),.092*s)
 
 
@@ -702,7 +737,7 @@ def palace():
     floor_ring("凌霄阁",x,y,19.09,2.28,1.83,.76)
     gallery("凌霄阁",x,y,19.132,1.91,1.49,3,2,2.23,.76,True)
     roof("凌霄阁",x,y,(3.46,2.95),(.90,.055),21.65,2.355,.927,.88)
-    spire(x,y,24.095,1.09)
+    spire(x,y,24.095,.86)
     group("金枋 · 上承屋架")
     for z,w,d,h,s in ((11.89,4.75,2.89,.875,1),(16.78,3.55,2.136,.93,.86),
                       (21.36,1.91,1.49,1.01,.76)):
@@ -731,49 +766,163 @@ def palace():
     gallery("听松亭",x,y,8.66,1.805,1.50,2,2,2.53,.77,True)
     box("wine",(x,y,11.415),(3.71,3.14,.61))
     roof("听松亭",x,y,(2.79,2.46),(.892,.055),11.52,1.81,.835,.79)
-    spire(x,y,13.41,.635)
+    spire(x,y,13.41,.41)
+
+
+def tree(x, y, z, height, seed, blossom=False):
+    """Wind-trained pine or a flowering tree. All growth below is in tree heights."""
+    group(("绯樱 · " if blossom else "偃松 · ") + str(seed))
+    rng = random.Random(seed)
+    uniform = rng.uniform
+    angle = uniform(0, tau)
+    side = -1 if rng.random()<.5 else 1
+
+    def point(p):
+        u, v, w = p
+        radius = math.hypot(u,v)
+        fit = height if radius < .39 else height*(.39+.063*math.tanh((radius-.39)/.063))/radius
+        top = w if w < .953 else .953 + .046*math.tanh((w-.953)/.046)
+        return x + fit*u, y + fit*v, z + height*top
+
+    def step(p, a, length, rise):
+        return p[0] + cos(a)*length, p[1] + sin(a)*length, p[2] + rise
+
+    def limb(path, radii, n):
+        tube("bark", [point(p) for p in path], [height*r for r in radii], n)
+
+    root = (0, 0, 0)
+    for i in range(7):
+        a = angle + i*tau/7
+        elbow = step(root, a, .059, .027)
+        toe = step(elbow, a+uniform(-.46,.46), uniform(.034,.076), -.024)
+        limb([(0,0,.065), elbow, toe], [.032,.018,.003], 7)
+    offsets = ((0,0,0), (.017,.012,.10), (.088,-.012,.26), (.07,.004,.36),
+               (-.033,.022,.47), (-.056,.021,.58), (.027,-.01,.71),
+               (.035,-.029,.78), (-.016,0,.855))
+    trunk = [step(step(root,angle,t,w),angle+pi/2,side*s,0) for t,s,w in offsets]
+    limb(trunk,[.047,.034,.028,.024,.022,.017,.013,.009,.004],11)
+
+    def tuft(center, width, level):
+        # 深层是贴枝的暗叶，外侧分布疏密不一的折叶，边缘留透光的缝。
+        phase = uniform(0,tau)
+        flowering = blossom and level and rng.random()<.42
+        for i in range(24):
+            a = phase + 2.4*i + uniform(-.32,.32)
+            t = sqrt(i/24)
+            reach = t*width*uniform(.52,.9)
+            dz = width*(.45-.7*t*t+uniform(-.25,.24))
+            if blossom:
+                dz *= 1.46
+            p = step(center,a,reach,dz)
+            verts = [point(center),point(step(p,a+1.43,.13*width,.04*width)),point(p)]
+            faces = [(0,2,1)]
+            for j in range(4):
+                b = a + uniform(-.82,.82) + j*.6 - .9
+                size = width*uniform(.28,.69)
+                h = size*uniform(-.59,1.09)
+                mid = step(p,b,size*.47,h*.55+.114*size)
+                n = len(verts)
+                verts.extend((point(step(mid,b-1.51,size*.223,-.12*size)),
+                              point(mid),point(step(mid,b+1.51,size*.223,-.08*size)),
+                              point(step(p,b,size,h))))
+                faces.extend(((2,n,n+1),(2,n+1,n+2),(n,n+3,n+1),(n+1,n+3,n+2)))
+            color = rng.choice(("pine","leaf","leaf","lime") if level and dz>0
+                               else ("pine","pine","leaf"))
+            mesh(color,verts,faces)
+            if flowering and i%3==1:
+                r = uniform(.005,.011)
+                flower = [point(p)]
+                for j in range(10):
+                    b = a+tau*j/10
+                    v = r if j%2 else .54*r
+                    flower.append(point(step(p,b,v,v*(.45-.8*cos(b-a)))))
+                mesh(rng.choice(("pink","blush","blush")),flower,
+                     [(0,j+1,(j+1)%10+1) for j in range(10)])
+
+    # The crown is a sequence of shelves. Higher branches turn towards the light.
+    for i in range(2,9):
+        a = angle + side*(2.4*i+uniform(-.24,.24))
+        p = trunk[i]
+        reach = (.271 if blossom else .293) - .0037*(i-2)**2
+        tilt = (.078 if blossom else -.022) if i<8 else .018
+        reach *= uniform(.77,1.15)
+        q = step(p,a+.24,reach*.35,tilt*.5)
+        end = step(q,a-.18,reach*.33,tilt*.5+.017)
+        thick = .016-(i-2)*.0019
+        limb([p,q,end], [thick,.69*thick,.46*thick], 7)
+        for j in (-1,0,1):
+            b = a + j*1.09
+            fork = q if j==side else end
+            reach2 = reach*uniform(.24,.42)
+            rise = uniform(.065,.109) if blossom and i<8 else uniform(.004,.025)
+            elbow = step(fork,b-.34,reach2*.60,rise*.55)
+            tip = step(elbow,b,reach2*.40,rise*.45+.015)
+            limb([fork,elbow,tip], [.009,.006,.0035], 6)
+            size = uniform(.057,.081)
+            tuft(tip, size*1.33, 0)
+            for k in range(5):
+                c = b + k*tau/5 + uniform(-.4,.4)
+                lift = uniform(.009,.054) if blossom and i<8 else uniform(.004,.027)
+                twig = step(tip,c,size*uniform(.6,1.21),lift)
+                limb([tip,twig], [.0037,.0016], 5)
+                tuft(twig,size*(1 if blossom else .94),1 if k!=2 else 2)
 
 
 def orchard():
     """Four banks of garden stone, moss, flowering shrubs and crooked specimen trees."""
-    for x,y,h,seed,bloom in ((-7.85,-5.01,4.98,73,True),(7.78,-5.01,4.50,234,False),
+    for x,y,h_tree,seed,bloom in ((-7.85,-5.01,4.98,73,True),(7.78,-5.01,4.50,234,False),
                              (-8.51,5.62,4.67,85,False),(6.91,7.36,2.88,172,True)):
         rng = random.Random(seed+17)
         group("叠石花坞 · " + str(seed))
         bearing = atan2(y,x)+pi/2
         def at(a,b,l):
             return (x+a*cos(bearing)-b*sin(bearing), y+a*sin(bearing)+b*cos(bearing),8.4+l)
-        ball("rock",at(0,0,.046),(2.18,1.041,.204),24,8,bearing)
-        ball("pine",at(0,0,.096),(2.074,1.005,.195),28,8,bearing)
-        for i in range(19):
-            a = tau*i/19
-            k = rng.uniform(.75,1.24)
-            ball("slate" if i%3 else "rock",at(2.06*cos(a),sin(a)*.987,.092),
-                 (k*.361,k*.199,k*.215),7,4,bearing+atan2(.98*cos(a),-2.06*sin(a)))
-        for i in range(4):
-            a = rng.uniform(-.41,.41)
-            r = rng.uniform(.31,.58)
-            ball("rock" if i%2 else "slate",at(1.25-.215*i,a,.196),(.39,r,.33+.22*i),7,5,a)
-        for i in range(17):
-            a = i*2.41
-            u,v = 1.46*cos(a),.63*sin(a)
-            size = rng.uniform(.199,.411)
-            top = rng.uniform(.30,.42)
-            ball("pine",at(u,v,top-.10),(size*1.4,size,size),8,5,a)
-            for j in range(11):
-                b = tau*j/11+i
-                t = rng.uniform(.29,1.13)
-                p,q = u+t*size*cos(b),v+t*size*sin(b)
-                z = top+size*(1.06-t*.53)
-                ball("leaf" if j%5 else "lime",at(p,q,z),(.18,.153,.146),7,4,a)
-                if (i+j)%3==0:
-                    for f in range(5):
-                        bb = tau*f/5
-                        pt = at(p+.059*cos(bb),q+.059*sin(bb),z+.132)
-                        ball(("rose" if bloom else "ivory") if j%2 else "pink",pt,
-                             (.068,.041,.041),6,3,bb+bearing)
-                    ball("gold",at(p,q,z+.15),.033,6,3)
-        tree(x,y,8.648,h,seed,bloom)
+        u = rng.uniform
+
+        def crag(a,b,w,d,h,mat):
+            verts = []
+            n = 9
+            phase = u(-.3,.3)
+            shape = [u(.74,1.11) for _ in range(n)]
+            for level,r in ((-.11,.94),(.45,1),(.88,.79),(1,.39)):
+                for j in range(n):
+                    t = tau*j/n+phase
+                    k = shape[j]*r*u(.85,1.1)
+                    verts.append(at(a+w*k*cos(t)-.18*level*h,b+d*k*sin(t),
+                                    h*(level+u(-.065,.065))))
+            faces = [(i,i//n*n+(i+1)%n,i//n*n+(i+1)%n+n,i+n) for i in range(3*n)]
+            faces.extend((tuple(reversed(range(n))),tuple(range(3*n,4*n))))
+            mesh(mat,verts,faces)
+
+        crag(0,0,2.09,1.01,.29,"pine")
+        for i in range(15):
+            t = i*tau/15+u(-.13,.13)
+            crag(1.83*cos(t),.82*sin(t),u(.28,.58),u(.16,.33),
+                 u(.18,.43),rng.choice(("rock","slate")))
+        for i in range(5):
+            crag(u(.85,1.57),u(-.43,.43),u(.18,.42),u(.2,.45),
+                 u(.49,1.23),"rock" if i%2 else "slate")
+
+        # 水边细长的弓形叶，内层挺立，外层自然披垂。
+        for i in range(24):
+            a = i*2.4
+            r = u(.52,1.01)
+            p,q = 1.7*r*cos(a),.82*r*sin(a)
+            h = u(.24,.6)
+            for j in range(15):
+                t = 2.4*j+u(-.35,.35)
+                k = j/15
+                length = h*(.25+.83*k)
+                verts = []
+                for f in (0,.36,.74,1):
+                    d = f*length
+                    rise = h*f*(1.58-.29*k-f*(.36+.77*k))
+                    for width in (-1,1):
+                        w = width*h*(.004+.077*sin(pi*f))
+                        verts.append(at(p+d*cos(t)-w*sin(t),q+d*sin(t)+w*cos(t),.09+rise))
+                mesh(rng.choice(("pine","leaf","leaf","lime")),verts,
+                     [(m,m+2,m+3,m+1) for m in (0,2,4)],True)
+        tree(x,y,8.648,h_tree,seed,bloom)
 
 
 def moon_court():
@@ -852,7 +1001,7 @@ def moon_court():
 
 def cloud_silk():
     section("09  风物 · 流云与鸣钟")
-    group("檐上 · 双燕尾绫")
+    group("檐上 · 燕尾绫")
     # Fold the hem and its embroidery on the very same wind field.
     def silk(x,y,z,length,drop,scale,phase):
         def cloth(t,u):
@@ -867,8 +1016,7 @@ def cloud_silk():
             for side in (-1,1):
                 tube("brass",[cloth(.112+.181*i+.046*cos(t),.426*sin(t))+Vector((0,side*.012,0))
                               for t in (tau*k/22 for k in range(22))],.017*scale,5,True)
-    silk(0,2.09,25.96,6.32,.99,1.13,.02)
-    silk(0,2.09,25.49,4.86,1.42,.53,1.7)
+    silk(0,2.09,25.702,4.71,1.015,.58,.02)
 
     group("凌霄阁 · 铜钟与缨络")
     y = 2.09
@@ -885,98 +1033,25 @@ def cloud_silk():
     for z in (19.58,19.43):
         ball("red",(0,y,z),(.065,.065,.115),8,5)
 
-    group("四方行云 · 铜翼与流苏")
-    # Scrolls stand clear of the knee hubs and echo the arch of the garden bridge.
-    for j in range(4):
-        a = j*pi/2
-        at = facade(0,0,a)
-        d = 11.5 if not j%2 else 14.5
-        def place(u,h,v=0):
-            return at(u,d+v-.04*u*u,h)
-        axis = Vector((sin(a),-cos(a),0))
-        c = place(0,7.15,.05)
-        rod("brass",c-axis*.51,c+axis*.18,.75,36,.71)
-        rod("jade",c+axis*.16,c+axis*.22,.665,36)
-        torus("gold",c+axis*.23,axis,.586,.054)
-        for k in range(8):
-            t = tau*k/8
-            def petal(r,s):
-                return place(r*cos(t+s),7.15+r*sin(t+s),.32)
-            tube("gold",[petal(r,u) for r,u in ((.18,0),(.347,-.294),(.54,0),(.347,.294),(.18,0))],
-                 .031,6,True)
-        ball("gem",place(0,7.15,.33),.209,14,7)
-        for s in (-1,1):
-            ctrl = [(.57,7.13),(.97,7.39),(1.47,7.35),(1.83,7.06),(2.49,6.62),
-                    (3.22,6.63),(3.46,6.98),(3.41,7.31),(3.10,7.53),(2.78,7.51),
-                    (2.51,7.32),(2.53,7.077),(2.691,6.978),(2.84,7.107)]
-            path=[]
-            pts = [place(s*u,z,.042) for u,z in ctrl]
-            for i in range(len(pts)-1):
-                p,q,r,b = pts[max(i-1,0)],pts[i],pts[i+1],pts[min(len(pts)-1,i+2)]
-                for k in range(4):
-                    t = k/4
-                    path.append(q+.5*t*((r-p)+t*((2*p-5*q+4*r-b)+t*(3*(q-r)+b-p))))
-            path.append(pts[-1])
-            tube("jade",path,.156,10)
-            tube("gold",[p+axis*.145 for p in path],.046,6)
-            for i in range(3):
-                for u in (1.01,3.31):
-                    q = place(s*(u+.146*i),7.33-.14*i,.029)
-                    rod("bronze",q-axis*.79,q,.082)
-            ball("gold",path[-1]+axis*.124,.126)
-            p = place(2.52*s,6.62,.04)
-            for i in range(7):
-                q = p-Vector((0,0,.093*i))
-                ball("gold",q,.059,7,4)
-            q = p-Vector((0,0,.684))
-            ball("gem",q,(.128,.128,.153),10,6)
-            lathe("red",q,[(.128,-.667),(.098,-.33),(.04,-.19),(.071,-.12)],12)
-
-
 def leg_boot(point, x, z):
-    """Eight outer petals carry eight smaller ones, staggered like a lotus calyx."""
-    def at(r, a, h):
-        return point(x + 1.51*r*cos(a), 1.31*r*sin(a), z+h)
+    """Staggered soles and blunt overlapping toes, posed as a sculpture."""
+    def shoe(cx,cy,w,d,profiles,mat):
+        outline = [(-1,-.63),(-.74,-1),(.63,-1),(1,-.48),(1,.48),(.63,1),(-.74,1),(-1,.63)]
+        pts = [point(x+cx+a*w*s, cy+b*d*s,z+h) for s,h in profiles for a,b in outline]
+        caps = [tuple(reversed(range(8))),tuple(range(len(pts)-8,len(pts)))]
+        mesh(mat,pts,list(strips(8,len(profiles)))+caps)
 
-    n = 64
-    for material, lo, hi, rl, rh in (
-        ("ink", 0, .12, .84, .92), ("bronze", .12, .32, .92, 1.00),
-        ("gold", .22, .27, .98, 1.00), ("brass", .32, .40, 1.00, .93),
-    ):
-        # A gently lobed sole, with the same eight-fold rhythm as the petals.
-        verts = [at(r*(1 + .036*cos(8*a)), a, h)
-                 for r, h in ((rl, lo), (rh, hi)) for a in (tau*i/n for i in range(n))]
-        faces = [(i, (i+1)%n, n+(i+1)%n, n+i) for i in range(n)]
-        faces += [tuple(reversed(range(n))), tuple(range(n, 2*n))]
-        mesh(material, verts, faces)
-
-    rod("bronze", point(x, 0, z+.35), point(x, 0, z+1.10), .74, 32, .51)
-    for row, coat in enumerate(("jade", "aqua")):
-        for i in range(8):
-            a0 = (i + row*.5)*tau/8
-
-            def petal(t, v, underside=0):
-                a = a0 + v*(.32 + .091*sin(pi*t) - .285*t**3)
-                r = .27 + (.81 - .37*row)*sin(1.49*t)
-                h = .87 + .22*row - (.47-.17*row)*sin(2.21*t) + (.25-.16*row)*t**3
-                return at(r, a, h + .096*(1-v*v)*sin(pi*t) - .085*underside)
-
-            nt, nv = 9, 5
-            verts = [petal(i/(nt-1), j/(nv-1)*2-1, k)
-                     for k in range(2) for i in range(nt) for j in range(nv)]
-            faces = [(u, u+nv, u+nv+1, u+1) for u in range((nt-1)*nv) if u%nv < nv-1]
-            count = nt*nv
-            faces += [tuple(u+count for u in reversed(f)) for f in faces]
-            edge = (list(range(0, count-nv, nv)) + list(range(count-nv, count-1)) +
-                    list(range(count-1, nv-1, -nv)) + list(range(nv-1, 0, -1)))
-            faces += [(u, u+count, v+count, v) for u, v in zip(edge, edge[1:]+edge[:1])]
-            mesh(coat, verts, faces, True)
-            tube("gold", [verts[j] for j in edge], .027 if not row else .020, 6, True)
-            tube("brass", [petal(t/8, 0) for t in range(1, 9)], .022, 5)
-            if not row:
-                ball("pearl", petal(.82, 0), .053, 8, 5)
-    for h, r, wire in ((.96, .61, .066), (1.07, .543, .035)):
-        torus("gold", point(x, 0, z+h), (0, 0, 1), r, wire, 28, 6)
+    for i in (-1,0,1):
+        shoe(.76-.18*abs(i),i*.689,1.014,.332,[(.89,0),(1,.098),(1,.28),(.88,.362)],"iron")
+        shoe(.76-.18*abs(i),i*.689,.98,.348,[(1,.275),(.98,.402),(.81,.51)],"bronze")
+        shoe(1.27-.18*abs(i),i*.689,.485,.315,[(1,.406),(.75,.519),(.69,.554)],"rubbed")
+    shoe(-.84,0,.66,.885,[(.92,0),(1,.12),(1,.383),(.86,.55)],"iron")
+    shoe(-.077,0,1.17,.939,[(1,.368),(.96,.614),(.8,.782)],"jade")
+    for side in (-1,1):
+        shoe(-.08,side*.614,.59,.125,[(1,.59),(.85,1.10),(.57,1.42)],"bronze")
+        for j in range(5):
+            a = point(x-.873+.396*j,.837*side,z+.51)
+            rod("rubbed",a,a+Vector((0,0,.086)),.068,6)
 
 
 def leg_dial(point, x, z, phase):
@@ -1058,39 +1133,20 @@ def leg_arm(point, start, end, arch, width, height, coat):
         return point(x0 + t*dx - lift*tz - off*(tz+slope*tx), w*cos(a),
                      z0 + t*dz + lift*tx + off*(tx-slope*tz))
 
-    n, m = 20, 18
+    n, m = 8, 14
     verts = [at(.035+.93*i/m, tau*j/n) for i in range(m+1) for j in range(n)]
     faces = [(u, v, v+n, u+n) for i in range(m) for j in range(n)
              for u, v in [(i*n+j, i*n+(j+1)%n)]]
     faces += [tuple(reversed(range(n))), tuple(range(m*n, (m+1)*n))]
-    mesh(coat, verts, faces, True)
-    for t in (.23, .265, .77, .802):
-        tube("gold" if t in (.265, .77) else "bronze",
-             [at(t, tau*j/n) for j in range(n)], .042, 7, True)
-
-    # Taper the enamel inlay towards both cuffs. A leaf vein curls away to either side.
-    def leaf(t, v, inner=False):
-        thickness = -.024 if inner else .061 + .077*(1-v*v)
-        return at(.195+.66*t, pi/2 + v*(.08+.81*sin(pi*t)), thickness)
-
-    verts = [leaf(i/m, j/4-1, inner) for inner in (False, True) for i in range(m+1) for j in range(9)]
-    faces = [(u, u+1, u+10, u+9) for u in range(9*m) if u%9 < 8]
-    count = (m+1)*9
-    faces += [tuple(u+count for u in reversed(f)) for f in faces]
-    edge = list(range(8)) + list(range(8, count-1, 9)) + list(range(count-1, count-9, -1)) + list(range(count-9, 0, -9))
-    faces += [(u, u+count, v+count, v) for u, v in zip(edge, edge[1:]+edge[:1])]
-    mesh("aqua", verts, faces, True)
-    tube("gold", [leaf(i/m, 0) for i in range(m+1)], .032, 7)
-    for s in (-1, 1):
-        tube("gold", [leaf(i/m, s) for i in range(m+1)], .041, 7)
-        for t in (.18, .34, .50):
-            tube("brass", [leaf(t+.21*j/8, .88*s*sin(j*pi/16)) for j in range(9)],
-                 [.026-.014*j/8 for j in range(9)], 6)
-        angle = pi if s < 0 else 0
-        tube("bronze", [at(.12+.78*i/m, angle, .01) for i in range(m+1)], .103, 9)
-        tube("gold", [at(.12+.78*i/m, angle, .104) for i in range(m+1)], .025, 6)
-        for i in range(6):
-            ball("gold", at(.33+i*.07, angle+.34*s, .01), .051, 8, 5)
+    mesh(coat, verts, faces)
+    for i in (0,2,4,6):
+        a = tau*i/n
+        tube("rubbed",[at(.13+.74*j/12,a,.02) for j in range(13)],.049,6)
+    for i in range(1,8,2):
+        for t in (.33,.67):
+            ball("iron",at(t,tau*i/n,.023),.064,6,4)
+    for t in (.245,.78):
+        tube("iron",[at(t,tau*j/n) for j in range(n)],.055,6,True)
 
     # Narrow, flanking arcs break up the heavier silhouette of the solid casing.
     for a in (pi+.64, tau-.64):
@@ -1122,8 +1178,8 @@ def legs():
         leg_boot(point, step, raised)
         leg_pivot(point, *hip, .95, 1.17)
         leg_pivot(point, *ankle, .46, .77)
-        leg_arm(point, hip, knee, .41, .96, .65, "jade")
-        leg_arm(point, knee, ankle, .28, .79, .53, "jade")
+        leg_arm(point, hip, knee, .25, 1.04, .75, "bronze")
+        leg_arm(point, knee, ankle, .15, .845, .613, "iron")
         leg_dial(point, *knee, radians(i*17))
 
 
@@ -1471,111 +1527,8 @@ def garden():
             for r in (.53,.63):
                 path = [(x+s*r*cos(a),y+s*r*sin(a),water+.006)
                         for a in [j+.072*i for i in range(22)]]
-                tube("aqua",path,.006,5)
+                tube("water",path,.004,5)
     pond_bridge()
-
-
-def tree(x, y, z, height, seed, blossom=False):
-    """Wind-trained pine or a flowering tree. All growth below is in tree heights."""
-    group(("绯樱 · " if blossom else "偃松 · ") + str(seed))
-    rng = random.Random(seed)
-    uniform = rng.uniform
-    angle = uniform(0, tau)
-    side = -1 if rng.random()<.5 else 1
-
-    def point(p):
-        u, v, w = p
-        fit = height*min(1, .455 / max(.001, math.hypot(u, v)))
-        top = w if w < .953 else .953 + .046*math.tanh((w-.953)/.046)
-        return x + fit*u, y + fit*v, z + height*top
-
-    def step(p, a, length, rise):
-        return p[0] + cos(a)*length, p[1] + sin(a)*length, p[2] + rise
-
-    def limb(path, radii, n):
-        tube("bark", [point(p) for p in path], [height*r for r in radii], n)
-
-    root = (0, 0, 0)
-    for i in range(7):
-        a = angle + i*tau/7
-        elbow = step(root, a, .059, .027)
-        toe = step(elbow, a+uniform(-.46,.46), uniform(.034,.076), -.024)
-        limb([(0,0,.065), elbow, toe], [.032,.018,.003], 7)
-    offsets = ((0,0,0), (.017,.012,.10), (.088,-.012,.26), (.07,.004,.36),
-               (-.033,.022,.47), (-.056,.021,.58), (.027,-.01,.71),
-               (.035,-.029,.78), (-.016,0,.855))
-    trunk = [step(step(root,angle,t,w),angle+pi/2,side*s,0) for t,s,w in offsets]
-    limb(trunk,[.059,.044,.039,.033,.028,.023,.019,.011,.006],11)
-
-    def tuft(center, width, level):
-        # Broad, uneven fans, with accents along the sunward rim.
-        rows = []
-        phase = uniform(0, tau)
-        n = 11
-        for radius, rise in ((.28,-.23),(.91,0),(.62,.28),(.2,.42)):
-            for i in range(n):
-                a = phase + tau*i/n
-                off = step(center, a, radius*width*uniform(.76,1.19),
-                           width*(rise+uniform(-.11,.11)))
-                rows.append(point(off))
-        faces = [(i,i+1 if i%n<n-1 else i-n+1,
-                  i+n+1 if i%n<n-1 else i+1,i+n) for i in range(3*n)]
-        faces.extend([tuple(reversed(range(n))),tuple(range(3*n,4*n))])
-        base = ("rose","pink","blush") if blossom else ("pine","leaf","lime")
-        mesh(base[level],rows,faces,True)
-        count = 11 if blossom else 14
-        for i in range(count):
-            a = phase + 2.4*i
-            rad = width*math.sqrt((i+.4)/count)
-            p = step(center,a,rad*.82,.416*width-.256*rad)
-            # A tiny bract joins each floret or needle cluster to its bough.
-            mesh(base[level],[point(center),point(p),point(step(p,a+.88,.061*width,0))],[(0,1,2)])
-            palette = [1,2,2] if blossom and level else ([0,1,1,1,2] if level else [0,0,1])
-            color = base[rng.choice(palette)]
-            if blossom:
-                # Cupped five-lobed flowers seen from above and from the side.
-                r = width*uniform(.22,.43)
-                ring = [point(p)]
-                for j in range(15):
-                    b = a + j*tau/15
-                    f = .52 if j%3==0 else 1
-                    ring.append(point(step(p,b,f*r,f*r*(.23-.76*cos(b-a)))))
-                mesh(color,ring,[(0,j+1,(j+1)%15+1) for j in range(15)])
-            else:
-                tips = [point(p)]
-                for j in range(4):
-                    b = a + j*.98
-                    length = width*uniform(.18,.58)
-                    tips.extend((point(step(p,b+.8,width*.108,width*.068)),
-                                 point(step(p,b,length,length*uniform(.28,1.02)))))
-                mesh(color,tips,[(0,j+2,j+1) for j in range(0,8,2)])
-
-    # The crown is a sequence of shelves. Higher branches turn towards the light.
-    for i in range(2,9):
-        a = angle + side*(2.4*i+uniform(-.24,.24))
-        p = trunk[i]
-        reach = (.247 if blossom else .265) - .0037*(i-2)**2
-        tilt = (.078 if blossom else -.022) if i<8 else .018
-        q = step(p,a+.24,reach*.35,tilt*.5)
-        end = step(q,a-.18,reach*.33,tilt*.5+.017)
-        thick = .023-(i-2)*.0026
-        limb([p,q,end], [thick,.69*thick,.46*thick], 7)
-        for j in (-1,0,1):
-            b = a + j*1.09
-            fork = q if j==side else end
-            reach2 = reach*uniform(.24,.42)
-            rise = uniform(.065,.109) if blossom and i<8 else uniform(.004,.025)
-            elbow = step(fork,b-.34,reach2*.60,rise*.55)
-            tip = step(elbow,b,reach2*.40,rise*.45+.015)
-            limb([fork,elbow,tip], [.009,.006,.0035], 6)
-            size = uniform(.051,.068)
-            tuft(tip, size*1.33, 0)
-            for k in range(5):
-                c = b + k*tau/5
-                lift = uniform(.009,.054) if blossom and i<8 else uniform(.004,.027)
-                twig = step(tip,c,size*uniform(.86,1.4),lift)
-                limb([tip,twig], [.0037,.0016], 5)
-                tuft(twig,size*(1 if blossom else .94),1 if k!=2 else 2)
 
 
 def photography():
@@ -1587,8 +1540,8 @@ def photography():
     if bpy.app.version < (5, 0, 0) or world.node_tree is None:
         world.use_nodes = True
     bg = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
-    bg.inputs[0].default_value = (.68,.81,1,1)
-    bg.inputs[1].default_value = .78
+    bg.inputs[0].default_value = (.63,.78,1,1)
+    bg.inputs[1].default_value = .57
 
     def light(name, p, color, energy, size, sun=False):
         data = bpy.data.lights.new(name, "SUN" if sun else "AREA")
@@ -1602,10 +1555,10 @@ def photography():
         ob.location = p
         ob.rotation_euler = (Vector((0,0,10))-Vector(p)).to_track_quat("-Z","Y").to_euler()
 
-    light("朝阳", (-28,-45,58), (1,.82,.62), 4.1, 6, True)
-    light("南窗", (25,-28,32), (.84,.94,1), 8100, 20)
+    light("朝阳", (-41,-38,52), (1,.831,.66), 4.05, 4.2, True)
+    light("南窗", (25,-28,32), (.84,.94,1), 6000, 20)
     light("金边", (8,24,38), (1,.88,.66), 18300, 16)
-    light("水面反照", (-5,-19,7), (1,.83,.64), 1650, 12)
+    light("水面反照", (-5,-19,7), (1,.83,.64), 960, 12)
 
     def camera(name, p, focus, lens):
         data = bpy.data.cameras.new(name)
@@ -1643,7 +1596,7 @@ def photography():
 
 def build():
     hull()
-    section("02  行云 · 莲足与铜枢")
+    section("02  行云 · 步足与铜枢")
     legs()
     section("03  东台 · 候日")
     orrery()
