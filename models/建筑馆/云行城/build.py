@@ -38,7 +38,7 @@ COLORS = dict(
     rose="964648", water="345a55", silk="9f3721", mist="b4c4cd",
     linen="c6b492", porcelain="93afac", leather="894729", indigo="34445a",
     walnut="493025", scroll="d3bd91", plank="82553b", wax="ffaf58",
-    reed="94a391", sunset="bd532c", sail="e4d1a8", cinnabar="9e3925", deep="272b2f")
+    reed="94a391", haze="c98d60", sail="e4d1a8", cinnabar="9e3925", deep="272b2f")
 materials = {}
 
 
@@ -984,10 +984,6 @@ def cloud_silk():
         grid("silk",[[cloth(i/48,j/5) for i in range(49)] for j in range(-5,6)])
         for k in (-1,1):
             tube("gold",[cloth(i/48,k*.918) for i in range(49)],.022*scale,5)
-        for i in range(4):
-            for side in (-1,1):
-                tube("brass",[cloth(.112+.181*i+.046*cos(t),.426*sin(t))+Vector((0,side*.012,0))
-                              for t in (tau*k/22 for k in range(22))],.017*scale,5,True)
     silk(0,2.09,25.702,4.71,1.015,.58,.02)
 
     group("凌霄阁 · 铜钟与缨络")
@@ -1084,9 +1080,7 @@ def leg_pivot(point, x, z, r, span):
         torus("gold", at(s*(span+.13*r)), axis, .602*r, .044*r, 32, 6)
         rod("brass", at(s*(span+.13*r)), at(s*(span+.21*r)), .48*r, 12, .38*r)
         rod("gem", at(s*(span+.21*r)), at(s*(span+.25*r)), .29*r, 16, .24*r)
-        for i in range(12):
-            a = i*tau/12
-            ball("gold", point(x+.717*r*cos(a), s*(span+.136*r), z+.717*r*sin(a)), .049*r, 8, 5)
+        torus("brass", at(s*(span+.131*r)), axis, .716*r, .023*r, 36, 6)
 
 
 def leg_arm(point, start, end, arch, width, height, coat):
@@ -1156,8 +1150,8 @@ def legs():
 
 
 def orrery():
-    """东台 · 日轮以一轴穿心，三圈依次收进。仅为静态天象雕塑。"""
-    group("东台 · 承露座与璇玑日轮")
+    """东台 · 金珠以一轴穿心，三圈依次收进。仅为静态天象雕塑。"""
+    group("东台 · 承露座与璇玑金珠")
     x, y, z = 15.42, .0, 13.12
     c = Vector((x, y, z))
     up = Vector((0, 0, 1))
@@ -1269,9 +1263,6 @@ def orrery():
             torus("gold", c + normal * (.056*side), normal, radius, .014, 88, 6)
         rod("bronze", c + up*(2.30*side), c + up*(2.64*side), .085, 16)
         rod("gold", c + up*(2.46*side), c + up*(2.51*side), .124, 16)
-    for j in range(12):
-        a = (j+.5) * tau/12
-        sky_bead(c + (meridian*cos(a) + up*sin(a))*2.362, normal, .066, "pearl")
 
     angle = radians(23)
     equator = u*cos(angle) + up*sin(angle)
@@ -1293,23 +1284,8 @@ def orrery():
         sky_bead(c + ray*2.039, pole, .106 if j % 4 == 0 else .063,
                  "red" if j % 4 == 0 else "pearl")
 
-    # 日芯外的十二锋有长短之分，剪影留白不填满。
     ball("gold", c, .613, 40, 24)
     torus("brass", c, front, .615, .033, 64, 8)
-    torus("gold", c, front, .831, .028, 72, 7)
-    for j in range(12):
-        a = tau*j/12 + angle
-        ray = u*cos(a) + up*sin(a)
-        tangent = up*cos(a) - u*sin(a)
-        mid = c + ray*.748
-        points = [c + ray*.571, c + ray*(1.024 if j % 2 else .888),
-                  mid + tangent*.082, mid + front*.059,
-                  mid - tangent*.082, mid - front*.059]
-        faces = []
-        for k in range(4):
-            i, l = 2+k, 2+(k+1)%4
-            faces.extend(((0, l, i), (1, i, l)))
-        mesh("gold" if j % 2 else "brass", points, faces)
 
     lathe("brass", (x, y, 0), [(.119, 15.863), (.143, 15.909),
                                (.099, 15.947), (.065, 15.975)], 20)
@@ -2382,37 +2358,23 @@ def wind_scroll():
         pos = foot+axis*.239
         rod("bronze",foot,pos,.68,36)
         torus("gold",pos,axis,.6,.041,42,7)
-        ball("gem",pos,(.36,.24,.36),24,13)
-        for k in range(12):
-            a = tau*k/12
-            ball("pearl",pos+Vector((.471*sin(a),0,.471*cos(a))),.051,9,5)
-    group("风帆 · 金乌与青绿群山")
-    # The silk selvage, the contour of each mountain and the sun share each
-    # warp line. Where the disk ends, the two sides collapse into one point.
+        ball("red",pos,(.36,.24,.36),24,13)
+    group("风帆 · 云带与青绿群山")
     def bands(u):
         ridge = .034*sin(u*42)+.012*sin(u*166+.3)+.018*cos(u*85)
         lo = .144+.043*sin(11*u)+ridge*.31
         mid = .283+.067*sin(14*u+.43)+ridge*.51
         far = .473+.074*sin(17*u)+.053*cos(23*u+.24)+ridge
         peak = max(far+.012,.544+.097*sin(17*u+.79)+ridge*.77)
-        h = .097*sqrt(max(0,1-((u-.329)/.091)**2))
-        return [0,.045,.058,lo,mid,far,peak,.777-h,.777+h,.954,.968,1]
-    paint = ("cinnabar","gold","deep","jade","aqua","reed","sail","sunset","sail","gold","cinnabar")
-    warp = sorted(set([k/240 for k in range(241)]+[.238,.42]))
+        cloud = .79+.044*sin(11*u+.6)+.015*cos(23*u)
+        width = .012+.049*(.5+.5*cos(17*u-1.23))**2
+        return [0,.045,.058,lo,mid,far,peak,cloud,cloud+width,.954,.968,1]
+    paint = ("cinnabar","gold","deep","jade","aqua","reed","sail","ivory","haze","gold","cinnabar")
+    warp = [(k/240,bands(k/240)) for k in range(241)]
     for i,m in enumerate(paint):
-        base = [(u,*bands(u)[i:i+2]) for u in warp]
-        if m=="sunset":
-            base = [b for b in base if .238<=b[0]<=.42]
-        steps = 5 if i in (3,4,5,6,7,8) else 1
-        rows = [[fabric(u,a+(b-a)*j/steps) for u,a,b in base] for j in range(steps+1)]
-        if m=="sunset":
-            for r in rows:
-                r.pop()
-                r.pop(0)
-            for x,t in ((0,.238),(-1,.42)):
-                edge = [fabric(t,.777)]+[r[x] for r in rows]
-                mesh(m,edge,[(0,k,k+1) if x==0 else (0,k+1,k) for k in range(1,steps+1)],True)
-        grid(m,rows)
+        steps = 5 if 3<=i<=8 else 1
+        grid(m,[[fabric(u,b[i]+(b[i+1]-b[i])*j/steps) for u,b in warp]
+                for j in range(steps+1)])
     for v in (.0,.999):
         tube("gold",[fabric(j/180,v) for j in range(181)],.038,7)
     # Two trailing swallow-tails carry the red of the bell tower to the stern.
@@ -2567,12 +2529,13 @@ def keepsake():
     ball("wax",pos(0,1.33,29.6),.022)
     rod("gold",pos(14,0,12.1),pos(14,0,16.7),.018,9)
     torus("gold",pos(14,0,16.7),(1,0,0),.123,.009,36,6)
-    ball("wax",pos(14,0,16.7),.04)
+    ball("gold",pos(14,0,16.7),.04)
     for j in range(9):
         def fan(u,r):
             return pos(-15-r*sin(u),0,12.4+r*cos(u))
         p,q = .045+j*.159,.204+j*.159
-        grid("sail",[[fan(u,r) for u in (p,q)] for r in (1.32,10.4)])
+        grid("aqua",[[fan(u,r) for u in (p,q)] for r in (1.32,5.9)])
+        grid("haze",[[fan(u,r) for u in (p,q)] for r in (5.9,10.4)])
         rod("brass",fan(p,0),fan(p,10.69),.006,6)
         rod("cinnabar",fan(p,10.2),fan(q,10.2),.009,6)
 
